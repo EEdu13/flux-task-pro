@@ -1,4 +1,11 @@
 import { createServerFn } from "@tanstack/react-start";
+import {
+  MENSAGENS_ATE_A_CITADA,
+  MENSAGENS_NA_JANELA,
+  MENSAGENS_POR_PAGINA,
+  type MensagemDoChat,
+} from "@/lib/conversa-do-chat";
+import { emojiValido } from "@/lib/reacoes.functions";
 import { ESTADOS, paraEstado, type EstadoDoChat } from "@/lib/estado-do-chat";
 import {
   CHAVE_STATUS_PERSONALIZADO,
@@ -34,6 +41,20 @@ const pessoaAlvo = (v: unknown): number => {
 const iso = (d: Date | string | null): string | null =>
   d === null ? null : d instanceof Date ? d.toISOString() : String(d);
 
+/** Qualquer GUID, sem exigir versão nem variante: o id das mensagens nasce de NEWSEQUENTIALID(). */
+const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const guid = (v: unknown, erro: string): string => {
+  if (typeof v !== "string" || !GUID.test(v.trim())) throw new Error(erro);
+  return v.trim();
+};
+
+const dataValida = (v: unknown): Date => {
+  const d = typeof v === "string" ? new Date(v) : null;
+  if (!d || Number.isNaN(d.getTime())) throw new Error("Data inválida");
+  return d;
+};
+
 /**
  * A lista de conversas de uma pessoa fica guardada no servidor (ver
  * `cache-compartilhado.server`) até ela ou o outro lado mandar, ler, anexar ou
@@ -52,13 +73,17 @@ const CHAVE_PRESENCA = "presenca:lista";
 /* -------------------- Mensagens -------------------- */
 
 export const chatSend = createServerFn({ method: "POST" })
-  .validator((input: { toUserId: string; body?: string; comAnexo?: boolean }) => {
-    // `fromUserId` saiu da entrada. Ele era o remetente escolhido pelo
-    // cliente — ou seja, dava para mandar mensagem no nome de outra pessoa.
-    const toUserId = pessoaAlvo(input?.toUserId);
-    const body = typeof input?.body === "string" ? input.body.slice(0, 4000) : "";
+  .validator(
+    (input: { toUserId: string; body?: string; comAnexo?: boolean; respostaDe?: string }) => {
+      // `fromUserId` saiu da entrada. Ele era o remetente escolhido pelo
+      // cliente — ou seja, dava para mandar mensagem no nome de outra pessoa.
+      const toUserId = pessoaAlvo(input?.toUserId);
+      // A mensagem que esta responde (30/11/2026). Quem confere que ela é DESTA
+      // conversa é o handler, com a sessão: aqui só se vê se tem cara de id.
+      const respostaDe = input?.respostaDe ? guid(input.respostaDe, "Resposta inválida") : null;
+      const body = typeof input?.body === "string" ? input.body.slice(0, 4000) : "";
 
-    /* O arquivo não vem por aqui.
+      /* O arquivo não vem por aqui.
 
          A mensagem é gravada primeiro e devolve o id; só então o cliente sobe o
          anexo, apontando para esse id. A ordem é obrigatória e não é escolha de
@@ -67,11 +92,12 @@ export const chatSend = createServerFn({ method: "POST" })
 
          `comAnexo` só serve para permitir corpo vazio — mandar uma foto sem
          legenda é normal, mandar mensagem vazia sem nada não é. */
-    const comAnexo = input?.comAnexo === true;
-    if (!body.trim() && !comAnexo) throw new Error("Mensagem vazia");
+      const comAnexo = input?.comAnexo === true;
+      if (!body.trim() && !comAnexo) throw new Error("Mensagem vazia");
 
-    return { toUserId, body: body.trim(), comAnexo };
-  })
+      return { toUserId, body: body.trim(), comAnexo, respostaDe };
+    },
+  )
   .handler(async ({ data }) => {
     const { pessoaDaSessao } = await import("@/integrations/iam/identidade.server");
     const eu = await pessoaDaSessao();
@@ -82,16 +108,41 @@ export const chatSend = createServerFn({ method: "POST" })
 
     const { getPool, sql } = await import("@/integrations/db.server");
     const pool = await getPool();
-    const res = await pool
+    const req = pool
       .request()
       .input("de", sql.Int, eu)
       .input("para", sql.Int, data.toUserId)
-      .input("corpo", sql.NVarChar(sql.MAX), data.body)
-      .query(
+      .input("corpo", sql.NVarChar(sql.MAX), data.body);
+    let res;
+    if (!data.respostaDe) {
+      res = await req.query(
         `INSERT INTO gestor.mensagens (de_pessoa_id, para_pessoa_id, corpo)
          OUTPUT INSERTED.id, INSERTED.em AS created_at
          VALUES (@de, @para, @corpo)`,
       );
+    } else {
+      /* Responder: a citada TEM que ser desta conversa (uma das duas pontas
+         sou eu, a outra é o destino). Sem a conferência, o id de uma mensagem
+         de outra conversa grudado na resposta faria a citação mostrar o texto
+         dela para quem não a podia ler. */
+      try {
+        res = await req.input("resposta", sql.UniqueIdentifier, data.respostaDe).query(
+          `DECLARE @resp UNIQUEIDENTIFIER = NULL;
+           SELECT @resp = id FROM gestor.mensagens
+            WHERE id = @resposta
+              AND ((de_pessoa_id=@de AND para_pessoa_id=@para)
+                OR (de_pessoa_id=@para AND para_pessoa_id=@de));
+           IF @resp IS NULL THROW 50001, 'resposta-invalida', 1;
+           INSERT INTO gestor.mensagens (de_pessoa_id, para_pessoa_id, corpo, resposta_de)
+           OUTPUT INSERTED.id, INSERTED.em AS created_at
+           VALUES (@de, @para, @corpo, @resp);`,
+        );
+      } catch (e) {
+        if (String((e as Error)?.message).includes("resposta-invalida"))
+          throw new Error("A mensagem que você está respondendo não está mais nesta conversa.");
+        throw e;
+      }
+    }
     const m = res.recordset[0] as { id: string; created_at: Date };
     // A conversa mudou nas duas pontas: as telas releem e as listas guardadas já não valem.
     const { conversaMudou, pararDigitando } = await import("@/lib/sinal-das-conversas.server");
@@ -100,25 +151,18 @@ export const chatSend = createServerFn({ method: "POST" })
     return { message: { ...m, created_at: iso(m.created_at) as string } };
   });
 
-type LinhaMensagem = {
-  id: string;
-  from_user_id: number;
-  to_user_id: number;
-  body: string | null;
-  created_at: Date;
-  read_at: Date | null;
-  anexo_id: string | null;
-  att_name: string | null;
-  att_type: string | null;
-};
-
 /** O que a conversa aberta recebe a cada pergunta. */
 export type RespostaDaConversa = {
   /** Devolver na próxima pergunta: igual ao atual, a resposta vem sem `messages`. */
   versao: string;
   peerDigitando: boolean;
   /** Ausente = nada mudou desde `versao` que a tela mandou; ela mantém o que tem. */
-  messages?: ReturnType<typeof paraMensagem>[];
+  messages?: MensagemDoChat[];
+  /**
+   * Junto de `messages`: há mensagens mais velhas que estas, no banco. A tela
+   * usa para saber se a janela é a conversa inteira (ver `juntarJanela`).
+   */
+  temMais?: boolean;
 };
 
 export const chatConversation = createServerFn({ method: "POST" })
@@ -145,85 +189,103 @@ export const chatConversation = createServerFn({ method: "POST" })
     const peerDigitando = estaDigitando(data.peerId, eu);
     if (!precisaReler(eu, data.peerId, data.versao)) return { versao, peerDigitando };
 
-    const { getPool, sql } = await import("@/integrations/db.server");
-    const pool = await getPool();
-    // Como toda linha devolvida tem `@me` numa das duas pontas, e `@me` é
-    // imposto pelo servidor, ninguém lê uma conversa da qual não participa.
-    const res = await pool
-      .request()
-      .input("me", sql.Int, eu)
-      .input("peer", sql.Int, data.peerId)
-      .query(
-        /* O `OUTER APPLY` traz o anexo junto, numa consulta só.
-           `TOP 1` porque a tela mostra um por mensagem — a tabela aceita
-           vários, mas o chat sempre mandou um de cada vez.
-
-           Os apelidos `att_*` devolvem os nomes que a interface já lê. Foi de
-           propósito: com `att_data` apontando para a rota do proxy, o
-           `chat-ui` funciona sem uma linha de mudança, porque uma tag `<img>`
-           não distingue `/api/anexo/x` de um data URL. */
-        `-- O que eu limpei some para mim; ver chatLimparConversa.
-         DECLARE @limpa DATETIMEOFFSET = ISNULL(
-           (SELECT cl.limpa_em FROM gestor.conversas_limpas cl WHERE cl.pessoa_id=@me AND cl.outro_id=@peer),
-           '19000101');
-         SELECT TOP 200 m.id,
-                m.de_pessoa_id   AS from_user_id,
-                m.para_pessoa_id AS to_user_id,
-                m.corpo          AS body,
-                m.em             AS created_at,
-                m.lida_em        AS read_at,
-                a.id             AS anexo_id,
-                a.nome           AS att_name,
-                a.tipo_mime      AS att_type
-           -- Os dois sentidos como duas buscas exatas no IX_msg_conversa
-           -- (de, para, em), em vez de um OR que lia o índice inteiro: era a
-           -- 2ª consulta mais pesada do banco em 14/10/2026 (conversa aberta
-           -- relida a cada 1,5 s).
-           FROM (
-             SELECT TOP 200 id, de_pessoa_id, para_pessoa_id, corpo, em, lida_em
-               FROM gestor.mensagens
-              WHERE de_pessoa_id=@me AND para_pessoa_id=@peer AND em > @limpa
-              ORDER BY em DESC
-             UNION ALL
-             SELECT TOP 200 id, de_pessoa_id, para_pessoa_id, corpo, em, lida_em
-               FROM gestor.mensagens
-              WHERE de_pessoa_id=@peer AND para_pessoa_id=@me AND em > @limpa
-              ORDER BY em DESC
-           ) m
-           OUTER APPLY (
-             SELECT TOP 1 x.id, x.nome, x.tipo_mime
-               FROM gestor.anexos x
-              WHERE x.dono_tipo = 'mensagem' AND x.dono_id = m.id
-              ORDER BY x.enviado_em
-           ) a
-          ORDER BY m.em DESC;`,
-      );
-    // devolve em ordem cronológica
-    return {
-      versao,
-      peerDigitando,
-      messages: (res.recordset as LinhaMensagem[]).reverse().map(paraMensagem),
-    };
+    /* A consulta mora em `chat-mensagens.server` (anexo, citada e reações numa
+       ida só). Toda linha devolvida tem `eu` numa das duas pontas, e `eu` é
+       imposto pelo servidor: ninguém lê uma conversa da qual não participa.
+       Em ordem cronológica. */
+    const { lerMensagens } = await import("@/lib/chat-mensagens.server");
+    const { mensagens, temMais } = await lerMensagens(eu, data.peerId, {
+      limite: MENSAGENS_NA_JANELA,
+    });
+    return { versao, peerDigitando, messages: mensagens, temMais };
   });
 
-function paraMensagem(m: LinhaMensagem) {
-  return {
-    ...m,
-    // A interface compara com `User.id`, que é string no app inteiro.
-    from_user_id: String(m.from_user_id),
-    to_user_id: String(m.to_user_id),
-    created_at: iso(m.created_at) as string,
-    read_at: iso(m.read_at),
-    /* `att_data` deixou de carregar o arquivo e passou a carregar o
-       endereço dele. É a premissa 2 do schema em uma linha: a mensagem
-       guarda para onde ir, não o conteúdo.
+/**
+ * As mensagens de ANTES do que a tela já tem (30/11/2026): a pessoa subiu a
+ * conversa até o começo do que está carregado, ou clicou numa citação lá de
+ * cima. Vem uma página por vez, e só quando se sobe — a janela recente da
+ * sondagem não muda.
+ *
+ * `antesDe`: a hora da mais antiga que a tela tem; a página vai dessa hora para
+ * trás (a da divisa vem de novo, e a tela tira a repetida). Com `ate`, em vez de
+ * uma página vem tudo dessa hora até `antesDe`, até um teto — é a busca da
+ * mensagem citada, numa ida só em vez de uma por página.
+ */
+export const chatMensagensAntigas = createServerFn({ method: "POST" })
+  .validator((input: { peerId: string; antesDe: string; ate?: string }) => ({
+    peerId: pessoaAlvo(input?.peerId),
+    antesDe: dataValida(input?.antesDe),
+    ate: input?.ate ? dataValida(input.ate) : null,
+  }))
+  .handler(async ({ data }) => {
+    const { pessoaDaSessao } = await import("@/integrations/iam/identidade.server");
+    const eu = await pessoaDaSessao();
+    const { lerMensagens } = await import("@/lib/chat-mensagens.server");
+    const { mensagens, temMais } = await lerMensagens(eu, data.peerId, {
+      limite: data.ate ? MENSAGENS_ATE_A_CITADA : MENSAGENS_POR_PAGINA,
+      antesDe: data.antesDe,
+      ate: data.ate,
+    });
+    return { messages: mensagens, temMais };
+  });
 
-       O endereço aponta para o nosso proxy, nunca para o Azure direto — a
-       credencial do contêiner tem permissão de apagar tudo e vale até 2030,
-       então ela não pode virar parte de um link que alguém encaminha. */
-    att_data: m.anexo_id ? `/api/anexo/${m.anexo_id}` : null,
-  };
-}
+/**
+ * Reage a uma mensagem — ou tira a reação (`emoji: null`). Uma por pessoa: o
+ * mesmo emoji de novo a tira, outro a troca (30/11/2026).
+ *
+ * Reage quem está na conversa (quem mandou ou quem recebeu). Não avisa
+ * ninguém: a reação aparece na conversa aberta, junto das mensagens, e não
+ * conta como mensagem não lida.
+ */
+export const reagirNaMensagem = createServerFn({ method: "POST" })
+  .validator((input: { mensagemId: string; emoji: string | null }) => {
+    const mensagemId = guid(input?.mensagemId, "Mensagem inválida");
+    const emoji = input?.emoji === null ? null : emojiValido(input?.emoji);
+    if (input?.emoji !== null && !emoji) throw new Error("Reação inválida");
+    return { mensagemId, emoji };
+  })
+  .handler(async ({ data }) => {
+    const { pessoaDaSessao } = await import("@/integrations/iam/identidade.server");
+    const eu = await pessoaDaSessao();
+
+    const { getPool, sql } = await import("@/integrations/db.server");
+    const pool = await getPool();
+    let res;
+    try {
+      res = await pool
+        .request()
+        .input("m", sql.UniqueIdentifier, data.mensagemId)
+        .input("eu", sql.Int, eu)
+        .input("emoji", sql.NVarChar(16), data.emoji)
+        .query(
+          `DECLARE @de INT, @para INT;
+           SELECT @de = de_pessoa_id, @para = para_pessoa_id FROM gestor.mensagens
+            WHERE id = @m AND (de_pessoa_id = @eu OR para_pessoa_id = @eu);
+           IF @de IS NULL THROW 50002, 'mensagem-invalida', 1;
+           IF @emoji IS NULL
+             DELETE FROM gestor.mensagem_reacoes WHERE mensagem_id = @m AND pessoa_id = @eu;
+           ELSE
+           BEGIN
+             UPDATE gestor.mensagem_reacoes SET emoji = @emoji, em = SYSDATETIMEOFFSET()
+              WHERE mensagem_id = @m AND pessoa_id = @eu;
+             IF @@ROWCOUNT = 0
+               INSERT INTO gestor.mensagem_reacoes (mensagem_id, pessoa_id, emoji)
+               VALUES (@m, @eu, @emoji);
+           END
+           SELECT @de AS de, @para AS para;`,
+        );
+    } catch (e) {
+      if (String((e as Error)?.message).includes("mensagem-invalida"))
+        throw new Error("Essa mensagem não está mais na conversa.");
+      throw e;
+    }
+    const { de, para } = res.recordset[0] as { de: number; para: number };
+    // As duas telas releem a conversa; a lista de conversas não muda (última
+    // mensagem e não lidas são as mesmas), então não é descartada.
+    const { reacaoMudou } = await import("@/lib/sinal-das-conversas.server");
+    reacaoMudou(de, para);
+    return { ok: true };
+  });
 
 /**
  * Limpa a conversa com alguém — PARA MIM, como o "Limpar conversa" do

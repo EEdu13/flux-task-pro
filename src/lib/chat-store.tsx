@@ -8,6 +8,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { toast } from "sonner";
 import { useFluxo } from "@/lib/fluxo-store";
 import {
   chatMarkRead,
@@ -18,6 +19,13 @@ import {
   presenceHeartbeat,
   presenceList,
 } from "@/lib/chat.functions";
+import {
+  acrescentarAntigas,
+  comMinhaReacao,
+  juntarJanela,
+  type CitadaNoChat,
+  type MensagemDoChat,
+} from "@/lib/conversa-do-chat";
 import { paraEstado, type EstadoDoChat, type SituacaoNoChat } from "@/lib/estado-do-chat";
 import { statusVigente, type StatusPersonalizado } from "@/lib/status-personalizado";
 import { tocarMensagemNova } from "@/lib/sons";
@@ -103,7 +111,16 @@ interface ChatCtx {
     toUserId: string,
     body: string,
     att?: { name: string; type: string; dataUrl: string },
+    /** A mensagem que esta responde, se for uma resposta (30/11/2026). */
+    resposta?: MensagemDaConversa,
   ) => Promise<void>;
+  /**
+   * A mensagem que cada conversa está respondendo agora — a faixa "Respondendo a
+   * Fulano" em cima do campo. Mora aqui, e não no campo, porque quem começa a
+   * resposta é o balão, na lista: são dois componentes que não se conhecem.
+   */
+  respondendoA: Record<string, MensagemDaConversa | undefined>;
+  responderA: (peerId: string, mensagem: MensagemDaConversa | null) => void;
   markRead: (peerId: string) => void;
   /** Incrementa a cada mensagem enviada/recebida — usado para forçar refetch. */
   pulse: number;
@@ -165,6 +182,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [minimized, setMinimized] = useState<string[]>([]);
   const [pulse, setPulse] = useState(0);
   const [enviando, setEnviando] = useState<EnvioPendente[]>([]);
+  const [respondendoA, setRespondendoA] = useState<Record<string, MensagemDaConversa | undefined>>(
+    {},
+  );
   const meId = currentUser?.id;
 
   /* `null` = ainda não sabemos quantas eram; a primeira consulta semeia.
@@ -460,6 +480,24 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const closeChat = useCallback((userId: string) => {
     setOpenWindows((w) => w.filter((u) => u !== userId));
     setMinimized((m) => m.filter((u) => u !== userId));
+    // Janela fechada: a resposta que estava sendo escrita não fica esperando.
+    setRespondendoA((r) => {
+      if (!r[userId]) return r;
+      const resto = { ...r };
+      delete resto[userId];
+      return resto;
+    });
+  }, []);
+  const responderA = useCallback((peerId: string, mensagem: MensagemDaConversa | null) => {
+    setRespondendoA((r) => {
+      if (!mensagem) {
+        if (!r[peerId]) return r;
+        const resto = { ...r };
+        delete resto[peerId];
+        return resto;
+      }
+      return { ...r, [peerId]: mensagem };
+    });
   }, []);
   const minimizeChat = useCallback((userId: string) => {
     setMinimized((m) => (m.includes(userId) ? m : [...m, userId]));
@@ -470,8 +508,21 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       toUserId: string,
       body: string,
       att?: { name: string; type: string; dataUrl: string },
+      resposta?: MensagemDaConversa,
     ) => {
       if (!meId) return;
+
+      // A citação já aparece no balão que está a caminho, com o trecho que se tem.
+      const citada: CitadaNoChat | null = resposta
+        ? {
+            id: resposta.id,
+            indisponivel: false,
+            from_user_id: resposta.from_user_id,
+            body: resposta.body,
+            att_type: resposta.att_type,
+            created_at: resposta.created_at,
+          }
+        : null;
 
       // Aparece na conversa já, antes de o servidor responder.
       const idLocal = `enviando-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -492,6 +543,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             att_data: att?.dataUrl ?? null,
             created_at: new Date().toISOString(),
             read_at: null,
+            resposta_de: resposta?.id ?? null,
+            citada,
             enviando: true,
           },
         },
@@ -504,7 +557,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
            O anexo aponta para a mensagem — `gestor.anexos.dono_id` — então a
            mensagem precisa existir antes. Por isso `chatSend` devolve o id: é
            ele que o envio do arquivo usa como dono. */
-        const r = await chatSend({ data: { toUserId, body, comAnexo: !!att } });
+        const r = await chatSend({
+          data: { toUserId, body, comAnexo: !!att, respostaDe: resposta?.id },
+        });
         marcar({ idNoServidor: r.message.id });
 
         if (att?.dataUrl.startsWith("blob:")) {
@@ -589,6 +644,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     closeChat,
     minimizeChat,
     sendMessage,
+    respondendoA,
+    responderA,
     markRead,
     pulse,
     enviando,
@@ -612,34 +669,62 @@ export function useChat() {
  * array (`.peerDigitando`), que é o formato que não obriga a mexer em quem só
  * quer as mensagens.
  */
-export type Conversa = MensagemDaConversa[] & { peerDigitando: boolean };
-
-export type MensagemDaConversa = {
-  id: string;
-  from_user_id: string;
-  to_user_id: string;
-  body: string | null;
-  att_name: string | null;
-  att_type: string | null;
-  att_data: string | null;
-  created_at: string;
-  /** Quando o destinatário leu. `null` = ainda não leu. É o que acende o ✓✓. */
-  read_at: string | null;
-  /** Só nas minhas que ainda não chegaram ao servidor — o balão mostra o relógio. */
-  enviando?: boolean;
+export type Conversa = MensagemDaConversa[] & {
+  peerDigitando: boolean;
+  /** Ainda há mensagens mais antigas no servidor: a tela as busca quando se sobe. */
+  temMaisAntigas: boolean;
+  carregandoAntigas: boolean;
+  /** Busca a página de antes da mais antiga que a tela tem. */
+  carregarAntigas: () => void;
+  /**
+   * Sobe até a mensagem da hora `iso` (a citada), buscando o que faltar.
+   * `true` se a tela passou a ter uma mensagem dessa hora ou mais antiga.
+   */
+  carregarAte: (iso: string) => Promise<boolean>;
+  /** Reage a uma mensagem desta conversa (`null` tira a minha); aparece na hora. */
+  reagir: (mensagemId: string, emoji: string | null) => void;
 };
+
+export type MensagemDaConversa = MensagemDoChat;
 
 export function useConversation(peerId: string | null): Conversa {
   const { currentUser } = useFluxo();
   const { pulse, enviando, descartarEnvios } = useChat();
   const [digitando, setDigitando] = useState(false);
-  const [messages, setMessages] = useState<MensagemDaConversa[]>([]);
+  const [messages, setMessages] = useState<readonly MensagemDaConversa[]>([]);
+  const [inicioAlcancado, setInicioAlcancado] = useState(false);
+  const [carregandoAntigas, setCarregandoAntigas] = useState(false);
+  /* A MINHA reação, antes de o servidor confirmar (por mensagem; `null` = tirei).
+     Sai quando a conversa trazida do servidor já mostra o mesmo — ou se a ida
+     falhar, e aí volta como estava. Reagir sem isto leva duas idas ao servidor
+     (Railway nos EUA, banco no Azure) para o emoji aparecer. */
+  const [palpites, setPalpites] = useState<Record<string, string | null>>({});
+  const [recarregar, setRecarregar] = useState(0);
   const meId = currentUser?.id;
   const seenPeer = useRef<string | null>(null);
 
+  /* A conversa que a tela tem — a janela recente MAIS as antigas carregadas ao
+     subir — também num ref: as sondagens e as buscas de antigas rodam ao mesmo
+     tempo, e cada uma precisa partir do que a outra acabou de gravar, não do
+     que havia no último desenho. */
+  const conhecidasRef = useRef<readonly MensagemDaConversa[]>([]);
+  const inicioRef = useRef(false);
+  const buscandoRef = useRef(false);
+  const peerRef = useRef(peerId);
+  peerRef.current = peerId;
+
+  const aplicar = useCallback((conversa: readonly MensagemDaConversa[]) => {
+    conhecidasRef.current = conversa;
+    setMessages(conversa);
+  }, []);
+  const definirInicio = useCallback((v: boolean) => {
+    inicioRef.current = v;
+    setInicioAlcancado(v);
+  }, []);
+
   useEffect(() => {
     if (!peerId || !meId) {
-      setMessages([]);
+      aplicar([]);
       setDigitando(false);
       return;
     }
@@ -662,15 +747,23 @@ export function useConversation(peerId: string | null): Conversa {
         });
         if (cancelled) return;
         versao = res.versao;
-        if (res.messages) setMessages(res.messages);
+        if (res.messages) {
+          /* Janela cheia = há mais acima, e o que já foi carregado ao subir
+             continua valendo. Janela que não veio cheia é a conversa inteira. */
+          const cheia = res.temMais === true;
+          aplicar(juntarJanela(conhecidasRef.current, res.messages, cheia));
+          if (!cheia) definirInicio(true);
+        }
         setDigitando(res.peerDigitando === true);
       } catch {
         /* ignore */
       }
     };
     if (seenPeer.current !== peerId) {
-      setMessages([]);
+      aplicar([]);
+      definirInicio(false);
       setDigitando(false);
+      setPalpites({});
       seenPeer.current = peerId;
     }
     void load(true);
@@ -684,7 +777,110 @@ export function useConversation(peerId: string | null): Conversa {
       window.clearInterval(id);
       document.removeEventListener("visibilitychange", aoVoltar);
     };
-  }, [peerId, meId, pulse]);
+  }, [peerId, meId, pulse, recarregar, aplicar, definirInicio]);
+
+  /* Uma ida ao servidor pelas mensagens de antes da mais antiga que a tela tem.
+     Só quando se sobe (30/11/2026): a sondagem continua trazendo só a janela
+     recente. `false` = não havia o que buscar (já no começo, ou já buscando) ou
+     a ida falhou. */
+  const buscarUma = useCallback(
+    async (ate?: string): Promise<boolean> => {
+      const peer = peerRef.current;
+      const primeira = conhecidasRef.current[0];
+      if (!peer || !primeira || buscandoRef.current || inicioRef.current) return false;
+      buscandoRef.current = true;
+      setCarregandoAntigas(true);
+      try {
+        const { chatMensagensAntigas } = await import("@/lib/chat.functions");
+        const r = await chatMensagensAntigas({
+          data: { peerId: peer, antesDe: primeira.created_at, ate },
+        });
+        // Trocou de conversa enquanto a resposta vinha: ela não é desta tela.
+        if (peerRef.current !== peer) return false;
+        aplicar(acrescentarAntigas(conhecidasRef.current, r.messages));
+        if (!r.temMais) definirInicio(true);
+        return true;
+      } catch {
+        return false;
+      } finally {
+        buscandoRef.current = false;
+        setCarregandoAntigas(false);
+      }
+    },
+    [aplicar, definirInicio],
+  );
+
+  const carregarAntigas = useCallback(() => {
+    void buscarUma();
+  }, [buscarUma]);
+
+  const carregarAte = useCallback(
+    async (iso: string): Promise<boolean> => {
+      const cobre = () => {
+        const primeira = conhecidasRef.current[0];
+        return !!primeira && primeira.created_at <= iso;
+      };
+      /* Cada ida traz até um teto de mensagens; uma citação muito antiga pode
+         pedir mais de uma. O limite de voltas evita um laço sem fim se o
+         servidor deixar de avançar. */
+      for (let volta = 0; volta < 8; volta++) {
+        // Uma busca da rolagem pode estar no ar: espera ela acabar em vez de desistir.
+        for (let t = 0; buscandoRef.current && t < 100; t++)
+          await new Promise((r) => window.setTimeout(r, 50));
+        if (cobre()) return true;
+        if (inicioRef.current) return false;
+        if (!(await buscarUma(iso))) return false;
+      }
+      return cobre();
+    },
+    [buscarUma],
+  );
+
+  const reagir = useCallback(
+    (mensagemId: string, emoji: string | null) => {
+      if (!meId) return;
+      setPalpites((p) => ({ ...p, [mensagemId]: emoji }));
+      const soltar = () =>
+        setPalpites((p) => {
+          if (!(mensagemId in p)) return p;
+          const resto = { ...p };
+          delete resto[mensagemId];
+          return resto;
+        });
+      void (async () => {
+        try {
+          const { reagirNaMensagem } = await import("@/lib/chat.functions");
+          await reagirNaMensagem({ data: { mensagemId, emoji } });
+          // Relê já, em vez de esperar a próxima sondagem.
+          setRecarregar((n) => n + 1);
+          // Rede de segurança: o palpite não fica para sempre se a conversa não o confirmar.
+          window.setTimeout(soltar, 15_000);
+        } catch (e) {
+          soltar();
+          toast.error(e instanceof Error ? e.message : "Não foi possível reagir.");
+        }
+      })();
+    },
+    [meId],
+  );
+
+  // O servidor já mostra a mesma reação minha que o palpite: ele não precisa mais valer.
+  useEffect(() => {
+    setPalpites((p) => {
+      const ids = Object.keys(p);
+      if (ids.length === 0) return p;
+      const resto = { ...p };
+      let mudou = false;
+      for (const id of ids) {
+        const minha = messages.find((m) => m.id === id)?.reacoes?.find((r) => r.userId === meId);
+        if ((minha?.emoji ?? null) === p[id]) {
+          delete resto[id];
+          mudou = true;
+        }
+      }
+      return mudou ? resto : p;
+    });
+  }, [messages, meId]);
 
   /* O array e a marca viajam juntos porque a tela precisa dos dois no mesmo
      instante: mostrar "digitando" embaixo de uma lista de mensagens de outra
@@ -707,13 +903,35 @@ export function useConversation(peerId: string | null): Conversa {
       minhas.filter((e) => !e.concluido && e.idNoServidor).map((e) => e.idNoServidor!),
     );
     const noServidor = new Set(messages.map((m) => m.id));
+    // A minha reação que ainda não voltou do servidor entra por cima da dele.
+    const comPalpite = (m: MensagemDaConversa): MensagemDaConversa =>
+      meId && m.id in palpites
+        ? { ...m, reacoes: comMinhaReacao(m.reacoes ?? [], meId, palpites[m.id] ?? null) }
+        : m;
     const lista = [
-      ...messages.filter((m) => !escondidas.has(m.id)),
+      ...messages.filter((m) => !escondidas.has(m.id)).map(comPalpite),
       ...minhas
         .filter((e) => !(e.concluido && e.idNoServidor && noServidor.has(e.idNoServidor)))
         .map((e) => e.mensagem),
     ] as Conversa;
     lista.peerDigitando = digitando;
+    lista.temMaisAntigas = !inicioAlcancado;
+    lista.carregandoAntigas = carregandoAntigas;
+    lista.carregarAntigas = carregarAntigas;
+    lista.carregarAte = carregarAte;
+    lista.reagir = reagir;
     return lista;
-  }, [messages, digitando, enviando, peerId]);
+  }, [
+    messages,
+    digitando,
+    enviando,
+    peerId,
+    palpites,
+    meId,
+    inicioAlcancado,
+    carregandoAntigas,
+    carregarAntigas,
+    carregarAte,
+    reagir,
+  ]);
 }

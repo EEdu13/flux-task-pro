@@ -62,6 +62,15 @@ export function conversaMudou(a: number, b: number, soDe?: number): void {
 }
 
 /**
+ * Mudou só o que se vê DENTRO da conversa aberta — uma reação (30/11/2026): as
+ * telas das duas pontas releem, mas a lista de conversas guardada continua
+ * valendo, porque a última mensagem e as não lidas são as mesmas.
+ */
+export function reacaoMudou(a: number, b: number): void {
+  versoes.set(par(a, b), ++contador);
+}
+
+/**
  * Entrou ou saiu um anexo da mensagem `mensagemId`. O anexo sobe DEPOIS da
  * mensagem (ver `chatSend`), então sem isto a conversa ficaria mostrando a
  * mensagem sem o arquivo até a próxima releitura obrigatória. Nunca lança:

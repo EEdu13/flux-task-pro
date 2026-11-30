@@ -274,6 +274,15 @@ CREATE TABLE gestor.mencoes (
 );
 CREATE NONCLUSTERED INDEX IX_mencoes_pessoa ON gestor.mencoes (pessoa_id, em DESC);
 
+CREATE TABLE gestor.mensagem_reacoes (
+  mensagem_id UNIQUEIDENTIFIER NOT NULL,
+  pessoa_id INT NOT NULL,
+  emoji NVARCHAR(16) NOT NULL,
+  em DATETIMEOFFSET(3) NOT NULL CONSTRAINT DF_msg_reacoes_em DEFAULT (sysdatetimeoffset()),
+  CONSTRAINT PK_gestor_mensagem_reacoes PRIMARY KEY CLUSTERED (mensagem_id, pessoa_id),
+  CONSTRAINT FK_msg_reacoes_mensagem FOREIGN KEY (mensagem_id) REFERENCES gestor.mensagens(id) ON DELETE CASCADE
+);
+
 CREATE TABLE gestor.mensagens (
   id UNIQUEIDENTIFIER NOT NULL CONSTRAINT DF_gestor_msg_id DEFAULT (newsequentialid()),
   de_pessoa_id INT NOT NULL,
@@ -281,6 +290,7 @@ CREATE TABLE gestor.mensagens (
   corpo NVARCHAR(MAX) NULL,
   em DATETIMEOFFSET(3) NOT NULL CONSTRAINT DF_gestor_msg_em DEFAULT (sysdatetimeoffset()),
   lida_em DATETIMEOFFSET(3) NULL,
+  resposta_de UNIQUEIDENTIFIER NULL,
   CONSTRAINT PK_gestor_mensagens PRIMARY KEY CLUSTERED (id),
   CONSTRAINT CK_gestor_msg_pessoas CHECK ([de_pessoa_id]<>[para_pessoa_id])
 );

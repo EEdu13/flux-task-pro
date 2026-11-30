@@ -1,6 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, CheckCheck, ChevronDown, Clock3, Paperclip, Send, Smile, X } from "lucide-react";
+import {
+  Check,
+  CheckCheck,
+  ChevronDown,
+  Clock3,
+  Loader2,
+  Paperclip,
+  Send,
+  Smile,
+  X,
+} from "lucide-react";
 import { ESTADOS, INFO_DO_ESTADO, type SituacaoNoChat } from "@/lib/estado-do-chat";
 import { toast } from "sonner";
 import type { User } from "@/lib/fluxo-types";
@@ -9,6 +19,13 @@ import { pessoaOlhando, useChat, useConversation, type MensagemDaConversa } from
 import { useFluxo } from "@/lib/fluxo-store";
 import { UserAvatar } from "@/components/user-avatar";
 import { lerAviso } from "@/lib/avisos-no-chat";
+import type { CitadaNoChat } from "@/lib/conversa-do-chat";
+import {
+  AcoesDoBalao,
+  CitacaoDaMensagem,
+  FaixaDeResposta,
+  PilulaDeReacoes,
+} from "@/components/chat-mensagem-extras";
 import { REACOES_DO_AVATAR } from "@/lib/reacoes-do-avatar";
 import { BotaoRecadoDeVoz } from "@/components/recado-de-voz";
 import { BotaoGravarTela } from "@/components/gravar-tela";
@@ -611,8 +628,9 @@ function agruparPorDia(mensagens: readonly MensagemDaConversa[]): DiaDaConversa[
 /** Lista de mensagens de uma conversa. */
 export function MessageList({ peerId, compact = false }: { peerId: string; compact?: boolean }) {
   const { currentUser } = useFluxo();
-  const { markRead, registrarNaTela } = useChat();
+  const { markRead, registrarNaTela, responderA } = useChat();
   const messages = useConversation(peerId);
+  const { temMaisAntigas, carregandoAntigas, carregarAntigas, carregarAte, reagir } = messages;
   const listaRef = useRef<HTMLDivElement>(null);
 
   // Também quando o balão de "digitando" aparece: ele nasce no fim da lista e,
@@ -620,11 +638,85 @@ export function MessageList({ peerId, compact = false }: { peerId: string; compa
   /* Rola SÓ a lista. Era `scrollIntoView`, que rola todo ancestral que puder
      — inclusive a página: na tela de Chat, cada mensagem nova (e cada
      sondagem) puxava a página inteira para baixo, barra lateral junto
-     (relato do usuário, 08/10/2026). */
+     (relato do usuário, 08/10/2026).
+
+     Pela ÚLTIMA mensagem, e não pela quantidade (30/11/2026): as antigas que
+     chegam ao subir aumentam a quantidade, e isso puxava a pessoa de volta
+     para o fim no meio da leitura. */
+  const ultimaId = messages[messages.length - 1]?.id;
   useEffect(() => {
     const el = listaRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [messages.length, messages.peerDigitando]);
+  }, [ultimaId, messages.peerDigitando]);
+
+  /* Entrou mensagem ANTES das que a pessoa está vendo (as antigas, ao subir):
+     a lista cresce por cima e o que ela lia desceria junto. Corrige-se aqui,
+     antes da pintura: a primeira mensagem do desenho anterior é a âncora, e a
+     rolagem acompanha o quanto ela se mexeu. A posição é medida no conteúdo
+     (não na janela), então rolar não a altera; o `overflow-anchor` do navegador
+     fica desligado na lista para ele e esta correção não somarem. */
+  const ancoraRef = useRef<{ peer: string; id: string; y: number } | null>(null);
+  useLayoutEffect(() => {
+    const lista = listaRef.current;
+    if (!lista) return;
+    const posicao = (el: HTMLElement) =>
+      el.getBoundingClientRect().top - lista.getBoundingClientRect().top + lista.scrollTop;
+    const antes = ancoraRef.current;
+    if (antes && antes.peer === peerId) {
+      const el = lista.querySelector<HTMLElement>(`[data-msg-id="${antes.id}"]`);
+      if (el) {
+        const delta = posicao(el) - antes.y;
+        if (delta !== 0) lista.scrollTo({ top: lista.scrollTop + delta, behavior: "instant" });
+      }
+    }
+    const primeira = lista.querySelector<HTMLElement>("[data-msg-id]");
+    ancoraRef.current = primeira
+      ? { peer: peerId, id: primeira.dataset.msgId!, y: posicao(primeira) }
+      : null;
+  });
+
+  /* Chegou perto do topo: busca as antigas (30/11/2026). Só quando se sobe — a
+     sondagem continua trazendo só as mais recentes. */
+  const aoRolar = () => {
+    const el = listaRef.current;
+    if (el && el.scrollTop < 200 && temMaisAntigas && !carregandoAntigas) carregarAntigas();
+  };
+
+  /* A mensagem que acende (30/11/2026): clicar na citação de uma resposta leva
+     até a original — rolando só a lista — e ela brilha por uns segundos. */
+  const [brilho, setBrilho] = useState<string | null>(null);
+  useEffect(() => {
+    if (!brilho) return;
+    const t = window.setTimeout(() => setBrilho(null), 2400);
+    return () => window.clearTimeout(t);
+  }, [brilho]);
+
+  const destacar = (id: string): boolean => {
+    const lista = listaRef.current;
+    const el = lista?.querySelector<HTMLElement>(`[data-msg-id="${id}"]`);
+    if (!lista || !el) return false;
+    const r = el.getBoundingClientRect();
+    const l = lista.getBoundingClientRect();
+    const alvo = lista.scrollTop + (r.top - l.top) - (lista.clientHeight - r.height) / 2;
+    lista.scrollTo({ top: Math.max(0, alvo), behavior: "smooth" });
+    // Apaga e acende no quadro seguinte: clicar de novo na mesma citação reinicia o brilho.
+    setBrilho(null);
+    window.requestAnimationFrame(() => setBrilho(id));
+    return true;
+  };
+
+  const irParaCitada = async (c: CitadaNoChat) => {
+    if (c.indisponivel || destacar(c.id)) return;
+    // Mais acima do que está carregado: sobe até ela, buscando o que faltar, e rola.
+    if (c.created_at && (await carregarAte(c.created_at))) {
+      // Espera o desenho com as mensagens que entraram.
+      await new Promise<void>((r) =>
+        window.requestAnimationFrame(() => window.requestAnimationFrame(() => r())),
+      );
+      if (destacar(c.id)) return;
+    }
+    toast.info("Não encontrei essa mensagem na conversa.");
+  };
 
   // Esta conversa está na tela enquanto este componente existir — é o que o
   // som e os badges consultam para não avisar do que já está sendo lido.
@@ -677,8 +769,22 @@ export function MessageList({ peerId, compact = false }: { peerId: string; compa
   return (
     <div
       ref={listaRef}
-      className={`flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto ${compact ? "p-2" : "p-4"}`}
+      onScroll={aoRolar}
+      // Desligado de propósito: a correção de rolagem de cima (`ancoraRef`) é a que vale.
+      style={{ overflowAnchor: "none" }}
+      className={`flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto overflow-x-hidden ${compact ? "p-2" : "p-4"}`}
     >
+      {/* O espaço do topo existe enquanto houver o que carregar, e só ele muda
+          de aparência (o giro aparece ao buscar): se aparecesse e sumisse, a
+          lista pularia a cada busca. */}
+      {temMaisAntigas && messages.length > 0 && (
+        <div
+          className="flex h-6 shrink-0 items-center justify-center"
+          aria-hidden={!carregandoAntigas}
+        >
+          {carregandoAntigas && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />}
+        </div>
+      )}
       {messages.length === 0 && (
         <div className="m-auto text-center text-xs text-muted-foreground">
           Nenhuma mensagem ainda. Diga oi 👋
@@ -693,7 +799,16 @@ export function MessageList({ peerId, compact = false }: { peerId: string; compa
         <section key={d.chave} className="flex flex-col gap-1.5">
           <SeparadorDeDia rotulo={rotuloDoDia(d.dia, agora)} />
           {d.mensagens.map((m) => (
-            <Balao key={m.id} m={m} mine={m.from_user_id === currentUser.id} />
+            <Balao
+              key={m.id}
+              m={m}
+              mine={m.from_user_id === currentUser.id}
+              meuId={currentUser.id}
+              brilhando={brilho === m.id}
+              aoResponder={() => responderA(peerId, m)}
+              aoReagir={(emoji) => reagir(m.id, emoji)}
+              aoIrParaCitada={(c) => void irParaCitada(c)}
+            />
           ))}
         </section>
       ))}
@@ -753,20 +868,49 @@ function LinhaDeAviso({ m, mine }: { m: MensagemDaConversa; mine: boolean }) {
   );
 }
 
-function Balao({ m, mine }: { m: MensagemDaConversa; mine: boolean }) {
+function Balao({
+  m,
+  mine,
+  meuId,
+  brilhando,
+  aoResponder,
+  aoReagir,
+  aoIrParaCitada,
+}: {
+  m: MensagemDaConversa;
+  mine: boolean;
+  meuId: string;
+  /** Acabou de ser achada pela citação de uma resposta: brilha por uns segundos. */
+  brilhando: boolean;
+  aoResponder: () => void;
+  aoReagir: (emoji: string | null) => void;
+  aoIrParaCitada: (c: CitadaNoChat) => void;
+}) {
   if (lerAviso(m.body)) return <LinhaDeAviso m={m} mine={mine} />;
   const hasImg = m.att_data && m.att_type && isImage(m.att_type);
   /* Recado de voz e gravação de tela (19/10/2026) tocam no próprio balão. */
   const midia = m.att_data && (ehAudio(m.att_type) || ehVideo(m.att_type));
+  const reacoes = m.reacoes ?? [];
+  const minha = reacoes.find((r) => r.userId === meuId)?.emoji ?? null;
   return (
-    <div className={`flex ${mine ? "justify-end" : "justify-start"}`}>
+    <div
+      data-msg-id={m.id}
+      className={`flex ${mine ? "justify-end" : "justify-start"} ${reacoes.length > 0 ? "mb-2.5" : ""}`}
+    >
       <div
-        className={`max-w-[78%] rounded-2xl px-3 py-2 text-sm shadow-sm ${
+        className={`group/msg relative max-w-[78%] rounded-2xl px-3 py-2 text-sm shadow-sm ${
           mine
             ? "rounded-br-sm bg-primary text-primary-foreground"
             : "rounded-bl-sm bg-secondary text-foreground"
-        }`}
+        } ${brilhando ? "fluxo-brilho-msg" : ""}`}
       >
+        {m.citada && (
+          <CitacaoDaMensagem
+            citada={m.citada}
+            mine={mine}
+            aoClicar={() => aoIrParaCitada(m.citada!)}
+          />
+        )}
         {hasImg && (
           <button
             type="button"
@@ -811,6 +955,15 @@ function Balao({ m, mine }: { m: MensagemDaConversa; mine: boolean }) {
               Nas dela a pergunta não existe — se está na minha tela, eu li. */}
           {mine && (m.enviando ? <Enviando /> : <Visto lidaEm={m.read_at} />)}
         </div>
+        {reacoes.length > 0 && (
+          <span className={`absolute -bottom-2.5 ${mine ? "right-2" : "left-2"}`}>
+            <PilulaDeReacoes reacoes={reacoes} mine={mine} aoTirarMinha={() => aoReagir(null)} />
+          </span>
+        )}
+        {/* Só na que já chegou ao servidor: a que está a caminho ainda não tem id para responder ou reagir. */}
+        {!m.enviando && (
+          <AcoesDoBalao mine={mine} minha={minha} aoResponder={aoResponder} aoReagir={aoReagir} />
+        )}
       </div>
     </div>
   );
@@ -913,11 +1066,17 @@ function BalaoDigitando() {
 
 /** Campo de escrever mensagem, com emoji e anexo de imagem/arquivo. */
 export function Composer({ peerId }: { peerId: string }) {
-  const { sendMessage } = useChat();
+  const { sendMessage, respondendoA, responderA } = useChat();
   const { currentUser } = useFluxo();
   const [text, setText] = useState("");
   const textoRef = useRef(text);
   textoRef.current = text;
+  /* A mensagem que esta conversa está respondendo (30/11/2026) — escolhida pelo
+     botão do balão, na lista. Em ref também: a falha do envio devolve a resposta
+     ao campo só se a pessoa não começou outra nesse meio tempo. */
+  const resposta = respondendoA[peerId];
+  const respostaRef = useRef(resposta);
+  respostaRef.current = resposta;
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [pending, setPending] = useState<{ name: string; type: string; dataUrl: string } | null>(
     null,
@@ -939,6 +1098,39 @@ export function Composer({ peerId }: { peerId: string }) {
   useEffect(() => {
     campoRef.current?.focus({ preventScroll: true });
   }, [peerId]);
+
+  // Começou uma resposta pelo balão: o cursor já vai para o campo.
+  useEffect(() => {
+    if (resposta) campoRef.current?.focus({ preventScroll: true });
+  }, [resposta]);
+
+  /* O campo cresce com o texto, até 112px, e só então rola (30/11/2026). Com
+     `rows=1` fixo, uma frase de duas linhas ficava dentro de uma caixa de uma
+     linha, com as setas de rolagem do sistema aparecendo no meio do campo. Sem
+     o que rolar, a barra nem existe (`overflow-y: hidden`). */
+  useLayoutEffect(() => {
+    const c = campoRef.current;
+    if (!c) return;
+    c.style.height = "auto";
+    c.style.height = `${Math.min(c.scrollHeight, 112)}px`;
+    c.style.overflowY = c.scrollHeight > 112 ? "auto" : "hidden";
+    // `gravandoVoz`: o campo some (display: none) e volta com altura zero.
+  }, [text, gravandoVoz]);
+
+  /* A dica do campo conforme a largura (30/11/2026). Na janela estreita do dock
+     "Mensagem… (Ctrl+V cola um print)" não cabe: quebrava em duas linhas, ficava
+     cortada e fazia aparecer a barrinha de rolagem. Estreito, vai só "Mensagem…"
+     — a dica inteira continua no título do campo, ao passar o mouse. */
+  const [campoLargo, setCampoLargo] = useState(true);
+  useEffect(() => {
+    const c = campoRef.current;
+    if (!c) return;
+    const medir = () => setCampoLargo(c.clientWidth >= 270);
+    medir();
+    const ro = new ResizeObserver(medir);
+    ro.observe(c);
+    return () => ro.disconnect();
+  }, []);
 
   /* Aviso de "estou digitando", no máximo uma vez a cada 2,5s.
      Sem a trava seria uma requisição por TECLA. A janela que o servidor usa
@@ -964,14 +1156,16 @@ export function Composer({ peerId }: { peerId: string }) {
     const corpo = text.trim();
     const anexo = pending;
     if (!corpo && !anexo) return;
+    const resp = resposta;
     setText("");
     setPending(null);
+    if (resp) responderA(peerId, null);
     // O clique no botão de enviar tira o foco do campo; devolver é o que
     // permite escrever a próxima sem voltar ao mouse.
     campoRef.current?.focus({ preventScroll: true });
 
     filaRef.current = filaRef.current
-      .then(() => sendMessage(peerId, corpo, anexo ?? undefined))
+      .then(() => sendMessage(peerId, corpo, anexo ?? undefined, resp))
       .catch(() => {
         // Devolve ao campo só se ele estiver vazio — nunca por cima do que a
         // pessoa já começou a escrever depois.
@@ -980,6 +1174,7 @@ export function Composer({ peerId }: { peerId: string }) {
         const devolvido = !textoRef.current.trim();
         if (devolvido) setText(corpo);
         if (anexo) setPending((p) => p ?? anexo);
+        if (resp && !respostaRef.current) responderA(peerId, resp);
         toast.error(
           devolvido || !corpo
             ? "Não foi possível enviar. A mensagem voltou para o campo."
@@ -994,10 +1189,13 @@ export function Composer({ peerId }: { peerId: string }) {
      como anexo pendente e a pessoa manda de novo com Enter. */
   const enviarGravacao = (a: Attachment) => {
     const anexo = { name: a.name, type: a.type, dataUrl: a.dataUrl };
+    const resp = resposta;
+    if (resp) responderA(peerId, null);
     filaRef.current = filaRef.current
-      .then(() => sendMessage(peerId, "", anexo))
+      .then(() => sendMessage(peerId, "", anexo, resp))
       .catch(() => {
         setPending((p) => p ?? anexo);
+        if (resp && !respostaRef.current) responderA(peerId, resp);
         toast.error("Não foi possível enviar a gravação. Ela voltou para o campo — tente de novo.");
       });
   };
@@ -1060,6 +1258,9 @@ export function Composer({ peerId }: { peerId: string }) {
         <div className="pointer-events-none absolute inset-1 z-20 grid place-items-center rounded-xl border-2 border-dashed border-primary bg-primary/10 text-sm font-semibold text-primary">
           Solte para anexar
         </div>
+      )}
+      {resposta && (
+        <FaixaDeResposta mensagem={resposta} aoCancelar={() => responderA(peerId, null)} />
       )}
       {pending && (
         <div className="mb-2 flex items-start gap-2 rounded-xl border border-border bg-secondary/50 p-2 text-xs">
@@ -1152,12 +1353,23 @@ export function Composer({ peerId }: { peerId: string }) {
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
               send();
+            } else if (e.key === "Escape" && respostaRef.current) {
+              // Esc desiste da resposta, como o X da faixa.
+              e.preventDefault();
+              responderA(peerId, null);
             }
           }}
           onPaste={colar}
           rows={1}
-          placeholder={pending ? "Legenda (opcional)…" : "Mensagem… (Ctrl+V cola um print)"}
-          className={`max-h-28 flex-1 resize-none rounded-2xl border border-border bg-background px-3 py-2 text-sm outline-none focus:border-primary ${gravandoVoz ? "hidden" : ""}`}
+          title="Enter envia · Shift+Enter pula a linha · Ctrl+V cola um print"
+          placeholder={
+            pending
+              ? "Legenda (opcional)…"
+              : campoLargo
+                ? "Mensagem… (Ctrl+V cola um print)"
+                : "Mensagem…"
+          }
+          className={`max-h-28 min-w-0 flex-1 resize-none overflow-y-hidden rounded-2xl border border-border bg-background px-3 py-2 text-sm leading-5 outline-none transition-shadow [scrollbar-width:thin] focus:border-primary focus:ring-2 focus:ring-primary/20 ${gravandoVoz ? "hidden" : ""}`}
         />
         <span className={gravandoVoz ? "hidden" : "contents"}>
           <BotaoGravarTela

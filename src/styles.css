@@ -1355,6 +1355,58 @@ html.fluxo-apresentando.tauri-app body {
   }
 }
 
+/* ————— Mensagem encontrada no chat —————
+   Clicar na citação de uma resposta leva até a mensagem original, e ela acende
+   por uns 2 segundos: duas pulsadas de brilho na cor do tema e volta ao normal.
+   A sombra é do próprio balão (o brilho não ocupa espaço nem empurra nada), e o
+   `brightness` clareia o balão junto — as minhas já são `bg-primary`, e um halo
+   da mesma cor sozinho passaria despercebido. A `box-shadow` do `shadow-sm` do
+   balão volta sozinha quando a animação acaba. */
+@keyframes fluxo-brilho-msg {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+    filter: brightness(1);
+  }
+  12%,
+  58% {
+    box-shadow:
+      0 0 0 3px color-mix(in oklab, var(--primary) 85%, transparent),
+      0 0 20px 6px color-mix(in oklab, var(--primary) 60%, transparent);
+    filter: brightness(1.18);
+  }
+  35% {
+    box-shadow:
+      0 0 0 2px color-mix(in oklab, var(--primary) 45%, transparent),
+      0 0 8px 2px color-mix(in oklab, var(--primary) 25%, transparent);
+    filter: brightness(1.06);
+  }
+  80% {
+    box-shadow:
+      0 0 0 2px color-mix(in oklab, var(--primary) 35%, transparent),
+      0 0 10px 2px color-mix(in oklab, var(--primary) 20%, transparent);
+    filter: brightness(1.04);
+  }
+}
+.fluxo-brilho-msg {
+  animation: fluxo-brilho-msg 2.2s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  /* Sem pulsar: um contorno que fica e se apaga — o sinal continua existindo. */
+  .fluxo-brilho-msg {
+    animation-name: fluxo-brilho-msg-suave;
+  }
+  @keyframes fluxo-brilho-msg-suave {
+    0%,
+    70% {
+      box-shadow: 0 0 0 3px color-mix(in oklab, var(--primary) 85%, transparent);
+    }
+    100% {
+      box-shadow: 0 0 0 0 transparent;
+    }
+  }
+}
+
 /* ————— Chamar atenção (MSN-style nudge) —————
    O tremor anda com `left`/`top`, e não com `transform`, de propósito.
 
