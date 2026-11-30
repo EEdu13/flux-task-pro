@@ -113,6 +113,17 @@ const sanitizeRoomLabel = (value: unknown, fallback: string) => {
   return label || fallback;
 };
 
+/**
+ * O LiveKit respondeu "essa sala não existe" — para ele, sala vazia some.
+ * Qualquer outro erro (fora do ar, limite de requisições estourado) é NÃO
+ * SABER, e não pode ser lido como sala vazia.
+ */
+function salaNaoExiste(e: unknown): boolean {
+  const msg =
+    String((e as { code?: string })?.code ?? "") + " " + String((e as Error)?.message ?? "");
+  return /not[_ ]?found|does not exist/i.test(msg);
+}
+
 export const getLiveKitToken = createServerFn({ method: "POST" })
   .validator((input: { roomName: string; identity: string; name: string }) => {
     if (!input || typeof input.roomName !== "string" || typeof input.identity !== "string") {
@@ -193,29 +204,18 @@ export const listRoomsPresence = createServerFn({ method: "POST" })
     return { rooms };
   })
   .handler(async ({ data }) => {
-    const apiKey = process.env.LIVEKIT_API_KEY;
-    const apiSecret = process.env.LIVEKIT_API_SECRET;
-    const wsUrl = process.env.LIVEKIT_URL;
-    if (!apiKey || !apiSecret || !wsUrl) {
-      throw new Error("LiveKit não configurado no servidor");
-    }
-    const httpUrl = wsUrl.replace(/^wss:\/\//, "https://").replace(/^ws:\/\//, "http://");
-    const { RoomServiceClient } = await import("livekit-server-sdk");
-    const svc = new RoomServiceClient(httpUrl, apiKey, apiSecret);
+    /* A barra lateral pergunta pelas mesmas salas que a tela de salas e o "em
+       ligação" do app inteiro, então lê a mesma resposta guardada (ver
+       `salasCompartilhadas`). Antes era uma chamada à API do LiveKit por sala,
+       por pessoa, a cada 6 s: ~90 por minuto para cada um com o app aberto. O
+       projeto tem 1.000 por minuto, e só isto o estourava (30/11/2026).
+
+       Continua devolvendo só a sala principal de cada setor, como antes. */
+    const { bySector } = await salasCompartilhadas(data.rooms);
     const presence: Record<string, { identity: string; name: string }[]> = {};
-    await Promise.all(
-      data.rooms.map(async (room) => {
-        try {
-          const parts = await svc.listParticipants(room);
-          presence[room] = parts.map((p) => ({
-            identity: p.identity,
-            name: p.name || p.identity,
-          }));
-        } catch {
-          presence[room] = [];
-        }
-      }),
-    );
+    for (const room of data.rooms) {
+      presence[room] = bySector[room]?.find((s) => s.name === room)?.participants ?? [];
+    }
     return { presence };
   });
 
@@ -227,16 +227,21 @@ export const listSectorRooms = createServerFn({ method: "POST" })
       .slice(0, 30);
     return { sectors };
   })
-  .handler(async ({ data }) => {
-    /* A mesma resposta para todo mundo, porque todas as abas mandam a mesma
-       lista de setores. Uma busca serve a todos por 2 s (ver
-       `cache-compartilhado.server`). Antes, por pessoa e a cada 5 s, era uma
-       consulta ao banco POR SETOR e uma chamada à API do LiveKit por sala. */
-    const { compartilhado } = await import("@/lib/cache-compartilhado.server");
-    return compartilhado(`salas:${data.sectors.join(",")}`, 2_000, () =>
-      salasDosSetores(data.sectors),
-    );
-  });
+  .handler(async ({ data }) => salasCompartilhadas(data.sectors));
+
+/**
+ * A mesma resposta para todo mundo, porque todas as abas mandam a mesma lista
+ * de setores. Uma busca serve a todos por 2 s (ver `cache-compartilhado.server`).
+ * Antes, por pessoa e a cada 5 s, era uma consulta ao banco POR SETOR e uma
+ * chamada à API do LiveKit por sala.
+ *
+ * A chave depende da lista: a tela de salas, o "em ligação" e a barra lateral
+ * mandam todos `DEPARTMENT_ROOMS` na mesma ordem, e por isso dividem a busca.
+ */
+async function salasCompartilhadas(sectors: string[]) {
+  const { compartilhado } = await import("@/lib/cache-compartilhado.server");
+  return compartilhado(`salas:${sectors.join(",")}`, 2_000, () => salasDosSetores(sectors));
+}
 
 /** As salas de cada setor, com quem está nelas e quem fala — ver `listSectorRooms`. */
 async function salasDosSetores(sectors: string[]) {
@@ -249,12 +254,19 @@ async function salasDosSetores(sectors: string[]) {
   const httpUrl = wsUrl.replace(/^wss:\/\//, "https://").replace(/^ws:\/\//, "http://");
   const { RoomServiceClient } = await import("livekit-server-sdk");
   const svc = new RoomServiceClient(httpUrl, apiKey, apiSecret);
-  let liveRooms: string[] = [];
+  /* As salas que existem agora no LiveKit, numa chamada só. Sala fora desta
+     lista está vazia (o LiveKit fecha a sala que esvazia) e não precisa de uma
+     pergunta própria. Antes cada sala principal era perguntada a cada rodada,
+     mesmo vazia: 9 chamadas ou mais, contra o limite de 1.000 por minuto do
+     projeto (30/11/2026).
+
+     Se a lista falhar, `null`, e cada sala é perguntada como antes: "não sei
+     quais existem" não é "nenhuma existe". */
+  let liveRooms: Set<string> | null;
   try {
-    const rooms = await svc.listRooms();
-    liveRooms = rooms.map((r) => r.name);
+    liveRooms = new Set((await svc.listRooms()).map((r) => r.name));
   } catch {
-    liveRooms = [];
+    liveRooms = null;
   }
 
   // As salas de cada setor: a principal e as numeradas que estão no ar.
@@ -262,7 +274,7 @@ async function salasDosSetores(sectors: string[]) {
   for (const sector of sectors) {
     const matches = new Set<string>([sector]);
     const re = new RegExp(`^${sector}(?:-([2-9]|[1-9][0-9]))?$`);
-    for (const r of liveRooms) if (re.test(r)) matches.add(r);
+    for (const r of liveRooms ?? []) if (re.test(r)) matches.add(r);
     salasPorSetor.set(
       sector,
       Array.from(matches).sort((a, b) => a.localeCompare(b, "pt-BR", { numeric: true })),
@@ -320,6 +332,23 @@ async function salasDosSetores(sectors: string[]) {
       const names = salasPorSetor.get(sector) ?? [];
       bySector[sector] = await Promise.all(
         names.map(async (name) => {
+          /* Fora da lista do LiveKit, vazia — a não ser a sala privada: essa
+             é reaberta logo abaixo quando está vazia, e reabrir apaga a lista
+             de membros. Para ela, a confirmação continua vindo da própria
+             sala, como antes. Custa pouco: privada e vazia, ela é reaberta em
+             até 2 minutos e sai desta conta. */
+          const perguntar =
+            liveRooms === null ||
+            liveRooms.has(name) ||
+            ((privacyMap.get(name) ?? false) && !isDiretoriaRoom(name));
+          if (!perguntar) {
+            return {
+              name,
+              isPrivate: privacyMap.get(name) ?? false,
+              participants: [],
+              activeSpeakers: speakersMap.get(name) ?? [],
+            };
+          }
           try {
             const parts = await svc.listParticipants(name);
             return {
@@ -334,11 +363,7 @@ async function salasDosSetores(sectors: string[]) {
           } catch (e) {
             // "Sala não existe" é sala vazia; qualquer outro erro é não saber —
             // e sala que não se sabe se está vazia não é reaberta.
-            const msg =
-              String((e as { code?: string })?.code ?? "") +
-              " " +
-              String((e as Error)?.message ?? "");
-            if (!/not[_ ]?found|does not exist/i.test(msg)) semResposta.add(name);
+            if (!salaNaoExiste(e)) semResposta.add(name);
             return {
               name,
               isPrivate: privacyMap.get(name) ?? false,
@@ -670,11 +695,7 @@ export const encerrarLigacao = createServerFn({ method: "POST" })
          ligação já encerrada: não há ninguém para tirar, e responder com erro
          deixava a tela de quem clicou presa na confirmação (26/10/2026). Só
          outro erro (o LiveKit fora do ar) ainda é erro de verdade. */
-      const msg =
-        String((e as { code?: string; message?: string })?.code ?? "") +
-        " " +
-        String((e as Error)?.message ?? "");
-      if (/not[_ ]?found|does not exist/i.test(msg)) return { pessoas: 0 };
+      if (salaNaoExiste(e)) return { pessoas: 0 };
       throw new Error("Não consegui falar com o servidor de chamadas. Tente de novo em instantes.");
     }
     // Só quem está na ligação a encerra. A identidade no LiveKit é "<id>-<nome>".
@@ -747,18 +768,23 @@ export const getRoomAccess = createServerFn({ method: "POST" })
       const wsUrl = process.env.LIVEKIT_URL;
       let empty = true;
       if (apiKey && apiSecret && wsUrl) {
+        const httpUrl = wsUrl.replace(/^wss:\/\//, "https://").replace(/^ws:\/\//, "http://");
+        const { RoomServiceClient } = await import("livekit-server-sdk");
+        const svc = new RoomServiceClient(httpUrl, apiKey, apiSecret);
         try {
-          const httpUrl = wsUrl.replace(/^wss:\/\//, "https://").replace(/^ws:\/\//, "http://");
-          const { RoomServiceClient } = await import("livekit-server-sdk");
-          const svc = new RoomServiceClient(httpUrl, apiKey, apiSecret);
-          try {
-            const parts = await svc.listParticipants(data.roomName);
-            empty = !parts || parts.length === 0;
-          } catch {
-            empty = true;
+          const parts = await svc.listParticipants(data.roomName);
+          empty = !parts || parts.length === 0;
+        } catch (e) {
+          /* "Sala não existe" é sala vazia. Qualquer outro erro é não saber, e
+             na dúvida a sala privada não admite ninguém. Antes todo erro
+             contava como sala vazia: com o limite da API do LiveKit estourado
+             (30/11/2026), quem pedisse entrava como membro — na diretoria
+             inclusive. A tela da sala fica em "verificando" e tenta de novo. */
+          if (!salaNaoExiste(e)) {
+            throw new Error(
+              "Não consegui falar com o servidor de chamadas. Tente de novo em instantes.",
+            );
           }
-        } catch {
-          empty = true;
         }
       }
       if (empty) {
