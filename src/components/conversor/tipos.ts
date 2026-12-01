@@ -60,7 +60,9 @@ export type IdDoBloco =
   | "comprimir-pdf"
   | "word-pdf"
   | "excel-pdf"
-  | "powerpoint-pdf";
+  | "powerpoint-pdf"
+  /* 01/12/2026: o print ou a foto de uma tabela, pela leitura em imagem do PDF → Excel. */
+  | "imagem-excel";
 
 /** Um arquivo pronto para entregar à pessoa. */
 export type Saida = { nome: string; blob: Blob };

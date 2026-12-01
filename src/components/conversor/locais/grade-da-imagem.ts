@@ -119,8 +119,18 @@ function segmentos(m: Uint8Array, w: number, h: number, horizontal: boolean): Se
   return grupos.map((g) => ({ pos: g.soma / g.n, de: g.de, ate: g.ate, ini: g.ini, fim: g.fim }));
 }
 
-/** Linha de grade de verdade tem fundo claro dos dois lados, a ~3 px, ao longo dela. */
-function ladosClaros(img: ImagemCinza, s: Segmento, horizontal: boolean): boolean {
+/**
+ * Linha de grade de verdade tem fundo claro dos dois lados, a ~3 px, ao longo dela. `claro`: a partir
+ * de que tom o lado conta como claro, e `fracao`, quanto do lado precisa ser claro (a linha cinza do
+ * Excel pede fundo branco de verdade, e nela o cruzamento com as outras linhas cinza pesa mais).
+ */
+function ladosClaros(
+  img: ImagemCinza,
+  s: Segmento,
+  horizontal: boolean,
+  claro = TINTA,
+  fracao = LADOS_CLAROS,
+): boolean {
   const { largura: w, altura: h, px } = img;
   let claros = 0;
   let total = 0;
@@ -129,10 +139,10 @@ function ladosClaros(img: ImagemCinza, s: Segmento, horizontal: boolean): boolea
       const [x, y] = horizontal ? [t, lado] : [lado, t];
       if (x < 0 || y < 0 || x >= w || y >= h) continue;
       total++;
-      if (px[y * w + x]! >= TINTA) claros++;
+      if (px[y * w + x]! >= claro) claros++;
     }
   }
-  return total > 0 && claros / total >= LADOS_CLAROS;
+  return total > 0 && claros / total >= fracao;
 }
 
 /**
@@ -207,6 +217,68 @@ export function linhasDaImagem(img: ImagemCinza, pxPorPt: number): LinhasDaImage
   }
   const verticais: Vertical[] = sv.map((s) => ({ x: s.pos, y0: s.de, y1: s.ate }));
   return { horizontais, verticais, semLinhas };
+}
+
+/** O fundo branco de um print: abaixo disto, o pixel já é alguma coisa (a linha cinza do Excel, ~215). */
+const BRANCO = 240;
+/**
+ * Fração dos lados da linha cinza que precisa ser branca. Menos que a da linha preta: com o tom
+ * da linha cinza, os 3 ou 4 px de cada cruzamento contam como "não branco", e a coluna de dentro da
+ * grade cinza ficava no limite dos 90% e se perdia (teste de 01/12/2026).
+ */
+const LADOS_BRANCOS = 0.75;
+
+/**
+ * 1a. A grade cinza do Excel (Imagem → Excel, 01/12/2026): o print de uma planilha sem bordas só tem
+ * as linhas de grade, cinza-claras, que não chegam a ser tinta. As linhas finas e retas mais escuras
+ * que o fundo, com branco dos dois lados, ganham um miolo preto (o pixel mais escuro de cada corte e o
+ * vizinho quase tão escuro: a espessura de uma linha preta ampliada) e a grade sai como a de bordas
+ * pretas. A letra não vira linha: é curta numa direção e grossa na outra.
+ *
+ * A linha que já é preta fica como está. Pintada pela borda suavizada inteira, ela engrossava, e no
+ * cruzamento com as outras o "fundo claro dos dois lados" caía abaixo de 90%: a grade de bordas
+ * pretas perdia as linhas de dentro (teste de 01/12/2026).
+ */
+export function escurecerLinhasClaras(img: ImagemCinza, pxPorPt: number): ImagemCinza {
+  const { largura: w, altura: h, px } = img;
+  const marca = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) marca[i] = px[i]! < BRANCO ? 1 : 0;
+  const minimo = Math.round(COMPRIMENTO_DE_LINHA_PT * pxPorPt);
+  const maxEsp = Math.max(2, Math.round(ESPESSURA_DE_LINHA_PT * pxPorPt));
+  const saida = new Uint8Array(px);
+  for (const horizontal of [true, false]) {
+    const finos = soFinos(corridas(marca, w, h, minimo, horizontal), w, h, maxEsp, horizontal);
+    for (const s of segmentos(finos, w, h, horizontal)) {
+      if (s.ate - s.de < minimo || !ladosClaros(img, s, horizontal, BRANCO, LADOS_BRANCOS)) {
+        continue;
+      }
+      const idx = (a: number, b: number) => (horizontal ? a * w + b : b * w + a);
+      let marcados = 0;
+      let tinta = 0;
+      for (let a = s.ini; a <= s.fim; a++) {
+        for (let b = s.de; b < s.ate; b++) {
+          const i = idx(a, b);
+          if (!finos[i]) continue;
+          marcados++;
+          if (px[i]! < TINTA) tinta++;
+        }
+      }
+      if (tinta > 0.1 * marcados) continue; // já é preta: `linhasDaImagem` a acha sozinha
+      for (let b = s.de; b < s.ate; b++) {
+        let escuro = 255;
+        for (let a = s.ini; a <= s.fim; a++) {
+          const i = idx(a, b);
+          if (finos[i] && px[i]! < escuro) escuro = px[i]!;
+        }
+        const limite = escuro + (BRANCO - escuro) / 2;
+        for (let a = s.ini; a <= s.fim; a++) {
+          const i = idx(a, b);
+          if (finos[i] && px[i]! <= limite) saida[i] = 0;
+        }
+      }
+    }
+  }
+  return { largura: w, altura: h, px: saida };
 }
 
 /* ----------------------------- 1b. As faixas escuras ----------------------------- */
@@ -686,4 +758,66 @@ export function consensoDaColuna(textos: string[]): Map<string, string> {
     for (const t of ts) if (t !== canonico) saida.set(t, canonico);
   }
   return saida;
+}
+
+/* ----------------------------- 5. O tamanho da letra ----------------------------- */
+
+/** Menos manchas com jeito de letra que isto: não dá para medir. */
+const LETRAS_PARA_MEDIR = 12;
+
+/**
+ * 5. A altura da letra numa imagem solta, em pixels (Imagem → Excel, 01/12/2026). A imagem não diz em
+ * que tamanho a tabela foi impressa — o print da tela tem ~96 dpi, o escaneado ~300, a foto do
+ * celular, o que der —, e as regras daqui e de `tabelas.ts` contam em pontos. A medida vem da própria
+ * letra: as manchas de tinta com jeito de letra (nem pingo, nem risco, nem a grade inteira), no 70º
+ * percentil das alturas — a do número e da maiúscula: no texto corrido, a minúscula baixa ("a", "e",
+ * "o") puxaria a mediana para baixo. `null`: letras de menos para medir.
+ */
+export function alturaDasLetras(img: ImagemCinza): number | null {
+  const { largura: w, altura: h, px } = img;
+  const visto = new Uint8Array(w * h);
+  // Cada pixel entra na pilha uma vez só (é marcado ao entrar): a pilha nunca passa de w × h.
+  const pilha = new Int32Array(w * h);
+  const alturas: number[] = [];
+  for (let inicio = 0; inicio < w * h; inicio++) {
+    if (visto[inicio] || px[inicio]! >= TINTA) continue;
+    let topo = 0;
+    pilha[topo++] = inicio;
+    visto[inicio] = 1;
+    let x0 = w;
+    let x1 = -1;
+    let y0 = h;
+    let y1 = -1;
+    let n = 0;
+    while (topo > 0) {
+      const i = pilha[--topo]!;
+      const x = i % w;
+      const y = (i - x) / w;
+      n++;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+      for (let yy = Math.max(0, y - 1); yy <= Math.min(h - 1, y + 1); yy++) {
+        for (let xx = Math.max(0, x - 1); xx <= Math.min(w - 1, x + 1); xx++) {
+          const j = yy * w + xx;
+          if (!visto[j] && px[j]! < TINTA) {
+            visto[j] = 1;
+            pilha[topo++] = j;
+          }
+        }
+      }
+    }
+    const bw = x1 - x0 + 1;
+    const bh = y1 - y0 + 1;
+    if (bh < 5) continue; // pingo, vírgula, acento, sujeira
+    if (bh > 0.8 * h) continue; // a moldura, a grade que ocupa a imagem
+    if (bw > 3 * bh) continue; // risco, sublinhado, palavras grudadas
+    if (bh > 12 * bw) continue; // linha vertical solta
+    if (n < 0.08 * bw * bh) continue; // a grade de uma parte da imagem: só os fios, vazia por dentro
+    alturas.push(bh);
+  }
+  if (alturas.length < LETRAS_PARA_MEDIR) return null;
+  alturas.sort((a, b) => a - b);
+  return alturas[Math.floor(alturas.length * 0.7)]!;
 }

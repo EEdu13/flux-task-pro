@@ -30,7 +30,13 @@ import { acharGrades, lerValor, type RegiaoParaLer, type Tracos, type Trecho } f
  * vários pares de leitores (português + inglês só com dígitos) em paralelo. O resultado volta como
  * pedaços de texto e traços da página — o mesmo que o texto de verdade —, e `tabelas.ts` monta a
  * planilha do jeito de sempre.
+ *
+ * Desde 01/12/2026 o Imagem → Excel (`imagem-excel.ts`) usa a mesma leitura: quem desenha a região
+ * (`DesenharRegiao`) é a página do PDF ou a imagem solta; daí em diante é tudo igual.
  */
+
+/** Desenha uma região em tons de cinza, na escala dela (`pxPorPt` na largura, `pxPorPtY` na altura). */
+export type DesenharRegiao = (r: RegiaoParaLer) => Promise<ImagemCinza>;
 
 /** O pedaço da página do pdf.js que desenha. */
 export type PaginaParaDesenhar = {
@@ -163,11 +169,28 @@ function valido(t: string): boolean {
   return typeof v === "number" || (typeof v === "object" && v !== null);
 }
 
+/** O que está desenhado no canvas, em tons de cinza. */
+export function cinzaDoCanvas(
+  c: CanvasRenderingContext2D,
+  largura: number,
+  altura: number,
+): ImagemCinza {
+  const { data } = c.getImageData(0, 0, largura, altura);
+  const px = new Uint8Array(largura * altura);
+  for (let i = 0; i < px.length; i++) {
+    px[i] = Math.round(0.299 * data[i * 4]! + 0.587 * data[i * 4 + 1]! + 0.114 * data[i * 4 + 2]!);
+  }
+  return { largura, altura, px };
+}
+
 /**
  * Desenha a região da página na escala dela (a da própria imagem, em cada eixo: um pixel da imagem
  * vira um pixel do desenho, sem borrar) e devolve em tons de cinza.
  */
-async function desenharRegiao(pagina: PaginaParaDesenhar, r: RegiaoParaLer): Promise<ImagemCinza> {
+export async function desenharRegiao(
+  pagina: PaginaParaDesenhar,
+  r: RegiaoParaLer,
+): Promise<ImagemCinza> {
   const kx = r.pxPorPt;
   const ky = r.pxPorPtY;
   const largura = Math.max(1, Math.ceil((r.x1 - r.x0) * kx));
@@ -183,14 +206,7 @@ async function desenharRegiao(pagina: PaginaParaDesenhar, r: RegiaoParaLer): Pro
     const vista = pagina.getViewport({ scale: kx, offsetX: -r.x0 * kx, offsetY: -r.y0 * kx });
     // A escala da altura, quando difere da largura, vai por cima, já no canvas.
     await pagina.render({ canvas, viewport: vista, transform: [1, 0, 0, ky / kx, 0, 0] }).promise;
-    const { data } = c.getImageData(0, 0, largura, altura);
-    const px = new Uint8Array(largura * altura);
-    for (let i = 0; i < px.length; i++) {
-      px[i] = Math.round(
-        0.299 * data[i * 4]! + 0.587 * data[i * 4 + 1]! + 0.114 * data[i * 4 + 2]!,
-      );
-    }
-    return { largura, altura, px };
+    return cinzaDoCanvas(c, largura, altura);
   } finally {
     liberarCanvas(canvas);
   }
@@ -282,7 +298,7 @@ const COLUNA_DE_NUMEROS = 0.8;
  * leitores) e o texto solto em volta. `progresso` vai de 0 a 1 nesta página.
  */
 export async function lerRegioes(
-  pagina: PaginaParaDesenhar,
+  desenhar: DesenharRegiao,
   regioes: RegiaoParaLer[],
   leitores: Leitores,
   ao: { sinal?: AbortSignal; progresso: (fracao: number) => void },
@@ -293,7 +309,7 @@ export async function lerRegioes(
     pararSeCancelado(ao.sinal);
     const escala = { x: regiao.pxPorPt, y: regiao.pxPorPtY };
     const origem = { x: regiao.x0, y: regiao.y0 };
-    const img = await desenharRegiao(pagina, regiao);
+    const img = await desenhar(regiao);
     await respirar();
     const linhas = linhasDaImagem(img, Math.min(escala.x, escala.y));
     await respirar();

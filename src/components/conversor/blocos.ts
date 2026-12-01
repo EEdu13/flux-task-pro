@@ -12,6 +12,7 @@ import {
   RotateCw,
   ScanText,
   Scissors,
+  Sheet,
 } from "lucide-react";
 import type { AmbienteDoConversor } from "./ambiente";
 import { ErroDeConversao, type Bloco, type GrupoDoBloco, type IdDoBloco } from "./tipos";
@@ -21,7 +22,8 @@ import { ErroDeConversao, type Bloco, type GrupoDoBloco, type IdDoBloco } from "
  * nova aqui — a paleta, a faixa de arraste e o Ctrl+K leem esta lista.
  *
  * A ordem dentro de cada grupo é a do desenho da paleta na especificação, com
- * os 15 blocos: os que ainda não estão prontos já têm o seu lugar.
+ * os 15 blocos: os que ainda não estão prontos já têm o seu lugar. O 16º, o
+ * Imagem → Excel (01/12/2026), fecha a roda: fica ao lado do PDF → Excel, que a abre.
  *
  * Desde 11/11/2026 todos rodam no computador da pessoa (decisão do usuário: sem
  * servidor, sem custo, sem o arquivo sair da máquina). Os do Office (`soNoApp`)
@@ -43,6 +45,7 @@ export const BLOCOS_PRONTOS: ReadonlySet<IdDoBloco> = new Set<IdDoBloco>([
   "imagens-pdf",
   "converter-imagem",
   "reduzir-imagem",
+  "imagem-excel",
   "pdf-excel",
   "ocr",
   // Pelo Office instalado, só no app de mesa 0.2.3 em diante (11/11/2026).
@@ -347,6 +350,21 @@ export const BLOCOS: readonly Bloco[] = [
     etapa: "nenhuma",
     executar: async (arquivos, _opcoes, ao) =>
       (await import("./locais/imagem")).reduzirImagem(arquivos, ao),
+  },
+  {
+    id: "imagem-excel",
+    rotulo: "Imagem → Excel",
+    dica: "Tabela de um print ou foto numa planilha",
+    atencao:
+      "A tabela é lida pelo OCR: confira os números. Print ou escaneado nítido sai melhor que foto torta.",
+    de: "Print ou foto",
+    para: "Excel",
+    grupo: "IMAGEM",
+    icone: Sheet,
+    aceita: IMAGEM,
+    etapa: "nenhuma",
+    executar: async (arquivos, _opcoes, ao) =>
+      (await import("./locais/imagem-excel")).imagemParaExcel(arquivos, ao),
   },
 ];
 

@@ -10,7 +10,7 @@ import type { Bloco, IdDoBloco, OrigemDaAtivacao, Realce, Trabalho } from "./tip
  *
  * Os blocos ficam num círculo de raio 37,5% do lado, começando no alto e indo
  * no sentido do relógio. O diâmetro de cada um é o menor entre 16,5% do lado e
- * 80% do espaço que ele tem no arco: com os 15 blocos do catálogo inteiro, eles
+ * 80% do espaço que ele tem no arco: com os 16 blocos do catálogo inteiro, eles
  * encolhem e não se encostam. O miolo (onde mora o texto) é o
  * que sobra por dentro, já descontando o quanto o bloco ativo cresce.
  */

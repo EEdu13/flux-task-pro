@@ -4,6 +4,7 @@ import { blobDe, bytesDe, nomeBase, pararSeCancelado, pareceSerPdf, respirar } f
 import { abrirNoPdfjs, carregarPdfjs } from "./pdfjs";
 import {
   abrirLeitores,
+  desenharRegiao,
   lerRegioes,
   type Leitores,
   type PaginaParaDesenhar,
@@ -121,7 +122,7 @@ export async function pdfParaExcel(
         cleanup(): void;
       };
       try {
-        const lido = await lerRegioes(pagina, l.regioes, leitores, {
+        const lido = await lerRegioes((r) => desenharRegiao(pagina, r), l.regioes, leitores, {
           sinal: ao.sinal,
           progresso: (f) =>
             ao.progresso(parteDaLeitura + ((0.95 - parteDaLeitura) * (k + f)) / comImagem.length),
