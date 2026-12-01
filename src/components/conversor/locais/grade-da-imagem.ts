@@ -969,6 +969,10 @@ export async function lerCelula(
   // Sem letras (ou leitura fraca): o inglês só com dígitos, em 3x, 2x e 4x, até dar número válido.
   const numeroDe = (t: string) => (valido(semEspaco(t)) ? semEspaco(t) : null);
   const aNum = letrasEm(a.t) === 0 ? numeroDe(a.t) : null;
+  // O "R$" que o português leu volta na frente do número (01/12/2026): a leitura só com dígitos o
+  // descarta, e a coluna de Receita do print do usuário saía número comum, sem o formato de moeda.
+  const emReais = /R\s?\$/.test(a.t);
+  const reais = (n: string | null) => (n && emReais ? `R$ ${n}` : n);
   let bNum: string | null = null;
   let bCru = "";
   for (const fator of [3, 2, 4]) {
@@ -986,7 +990,7 @@ export async function lerCelula(
     if (soDigitos(aNum) === soDigitos(bNum)) {
       return {
         texto: "",
-        numero: /[,.]/.test(aNum) && !/[,.]/.test(bNum) ? aNum : bNum,
+        numero: reais(/[,.]/.test(aNum) && !/[,.]/.test(bNum) ? aNum : bNum),
         incerta: false,
       };
     }
@@ -994,12 +998,12 @@ export async function lerCelula(
     const r2 = recortar(semLinhas, larguraDaImagem, m, 2);
     for (const idioma of ["eng", "por"] as const) {
       const c = semEspaco((await ler(idioma, r2, modo)).t);
-      if (c === aNum || c === bNum) return { texto: "", numero: c, incerta: false };
+      if (c === aNum || c === bNum) return { texto: "", numero: reais(c), incerta: false };
     }
-    return { texto: "", numero: a.c >= 85 ? aNum : bNum, incerta: true };
+    return { texto: "", numero: reais(a.c >= 85 ? aNum : bNum), incerta: true };
   }
-  if (bNum) return { texto: "", numero: bNum, incerta: false };
-  if (aNum) return { texto: "", numero: aNum, incerta: a.c < 70 };
+  if (bNum) return { texto: "", numero: reais(bNum), incerta: false };
+  if (aNum) return { texto: "", numero: reais(aNum), incerta: a.c < 70 };
   // O traço sozinho ("-", célula sem valor): o português lê lixo; o inglês só com dígitos lê o traço.
   if (ehTraco(bCru)) return { texto: "-", numero: null, incerta: false };
   if (a.c >= 60 || !a.t) return { texto: a.t, numero: null, incerta: false };
