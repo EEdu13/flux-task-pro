@@ -119,18 +119,8 @@ function segmentos(m: Uint8Array, w: number, h: number, horizontal: boolean): Se
   return grupos.map((g) => ({ pos: g.soma / g.n, de: g.de, ate: g.ate, ini: g.ini, fim: g.fim }));
 }
 
-/**
- * Linha de grade de verdade tem fundo claro dos dois lados, a ~3 px, ao longo dela. `claro`: a partir
- * de que tom o lado conta como claro, e `fracao`, quanto do lado precisa ser claro (a linha cinza do
- * Excel pede fundo branco de verdade, e nela o cruzamento com as outras linhas cinza pesa mais).
- */
-function ladosClaros(
-  img: ImagemCinza,
-  s: Segmento,
-  horizontal: boolean,
-  claro = TINTA,
-  fracao = LADOS_CLAROS,
-): boolean {
+/** Linha de grade de verdade tem fundo claro dos dois lados, a ~3 px, ao longo dela. */
+function ladosClaros(img: ImagemCinza, s: Segmento, horizontal: boolean): boolean {
   const { largura: w, altura: h, px } = img;
   let claros = 0;
   let total = 0;
@@ -139,10 +129,10 @@ function ladosClaros(
       const [x, y] = horizontal ? [t, lado] : [lado, t];
       if (x < 0 || y < 0 || x >= w || y >= h) continue;
       total++;
-      if (px[y * w + x]! >= claro) claros++;
+      if (px[y * w + x]! >= TINTA) claros++;
     }
   }
-  return total > 0 && claros / total >= fracao;
+  return total > 0 && claros / total >= LADOS_CLAROS;
 }
 
 /**
@@ -219,40 +209,111 @@ export function linhasDaImagem(img: ImagemCinza, pxPorPt: number): LinhasDaImage
   return { horizontais, verticais, semLinhas };
 }
 
-/** O fundo branco de um print: abaixo disto, o pixel já é alguma coisa (a linha cinza do Excel, ~215). */
-const BRANCO = 240;
-/**
- * Fração dos lados da linha cinza que precisa ser branca. Menos que a da linha preta: com o tom
- * da linha cinza, os 3 ou 4 px de cada cruzamento contam como "não branco", e a coluna de dentro da
- * grade cinza ficava no limite dos 90% e se perdia (teste de 01/12/2026).
- */
-const LADOS_BRANCOS = 0.75;
+/* ------------------- 1a. A grade de um print (Imagem → Excel, 01/12/2026) ------------------- */
+
+/** A linha cinza é ao menos isto mais escura que o fundo dos dois lados. */
+const VALE = 12;
+/** A troca de faixa (linha zebrada, cabeçalho colorido): ao menos isto de diferença de tom... */
+const DEGRAU = 15;
+/** ...com o tom parado dos dois lados (dentro disto). */
+const PARADO = 4;
+/** Um vão da divisa de coluna até este tanto de vezes o pedaço vizinho é atravessado. */
+const VAO_DA_DIVISA = 3;
 
 /**
- * 1a. A grade cinza do Excel (Imagem → Excel, 01/12/2026): o print de uma planilha sem bordas só tem
- * as linhas de grade, cinza-claras, que não chegam a ser tinta. As linhas finas e retas mais escuras
- * que o fundo, com branco dos dois lados, ganham um miolo preto (o pixel mais escuro de cada corte e o
- * vizinho quase tão escuro: a espessura de uma linha preta ampliada) e a grade sai como a de bordas
- * pretas. A letra não vira linha: é curta numa direção e grossa na outra.
- *
- * A linha que já é preta fica como está. Pintada pela borda suavizada inteira, ela engrossava, e no
- * cruzamento com as outras o "fundo claro dos dois lados" caía abaixo de 90%: a grade de bordas
- * pretas perdia as linhas de dentro (teste de 01/12/2026).
+ * 1a. A grade de um print, que nem sempre é desenhada em preto, vira grade preta, para `linhasDaImagem`
+ * achá-la como a de bordas pretas. Três casos do Excel:
+ * - **a linha cinza** (a grade sem bordas, ~212, ou a borda clara da tabela formatada): fina, reta e
+ *   mais escura que o fundo DOS DOIS LADOS — o branco, o azul-claro da faixa ou um de cada (o primeiro
+ *   jeito, que pedia branco dos dois lados, perdia a linha entre a faixa azul e a branca, no print real
+ *   do usuário). Ganha um miolo preto;
+ * - **a troca de faixa** (a linha zebrada, o cabeçalho colorido), que às vezes não tem linha nenhuma:
+ *   tom parado de um lado, outro tom parado do outro, ao longo de uma reta comprida. Vira uma linha;
+ * - **a divisa de coluna que só aparece nas linhas brancas** (o preenchimento da faixa esconde a grade):
+ *   os pedaços na mesma altura de x são ligados por cima da faixa, se nada escrito passa por ali.
+ * A letra não vira linha: é curta numa direção e grossa na outra. A linha e a faixa que já são pretas
+ * ficam como estão — pintada, a borda suavizada da linha preta engrossava, e a faixa preta perdia o
+ * "fundo claro" que `linhasDaImagem` confere em volta dela.
  */
-export function escurecerLinhasClaras(img: ImagemCinza, pxPorPt: number): ImagemCinza {
+export function realcarGrade(img: ImagemCinza, pxPorPt: number): ImagemCinza {
   const { largura: w, altura: h, px } = img;
-  const marca = new Uint8Array(w * h);
-  for (let i = 0; i < w * h; i++) marca[i] = px[i]! < BRANCO ? 1 : 0;
   const minimo = Math.round(COMPRIMENTO_DE_LINHA_PT * pxPorPt);
   const maxEsp = Math.max(2, Math.round(ESPESSURA_DE_LINHA_PT * pxPorPt));
+  const d = maxEsp + 1; // o fundo, logo depois da linha mais grossa
+  const em = (x: number, y: number) => (x < 0 || y < 0 || x >= w || y >= h ? 255 : px[y * w + x]!);
   const saida = new Uint8Array(px);
-  for (const horizontal of [true, false]) {
-    const finos = soFinos(corridas(marca, w, h, minimo, horizontal), w, h, maxEsp, horizontal);
-    for (const s of segmentos(finos, w, h, horizontal)) {
-      if (s.ate - s.de < minimo || !ladosClaros(img, s, horizontal, BRANCO, LADOS_BRANCOS)) {
-        continue;
+  const divisas: Segmento[] = [];
+  /** Uma linha achada nos passos 1 e 2, antes de pintar: os pontos (a, b) em sequência. */
+  type Candidata = {
+    horizontal: boolean;
+    comprimento: number;
+    pontos: number[];
+    divisa: Segmento | null;
+  };
+  const candidatas: Candidata[] = [];
+  // Pinta um ponto da linha (`a`: a fileira, na deitada, ou a coluna, na em pé; `b`: ao longo dela) só
+  // se não houver outra linha a poucos px: a mesma linha às vezes vem em dois pedaços sobrepostos (um
+  // nas fileiras 104–105, outro só na 104) e a troca de faixa cai junto da linha cinza. Duas linhas
+  // coladas engrossam (ver o passo 1); a poucos px, cada uma vê a outra como "lado escuro"
+  // (`ladosClaros`) e as duas são descartadas — a linha da tabela sumia (o print real do usuário).
+  // A tinta que já estava na imagem só conta encostada (a borda preta de verdade, ao lado da troca de
+  // faixa): a letra colada no pé da célula (o Excel alinha embaixo) não pode abrir buraco na linha.
+  const pintado = new Uint8Array(w * h);
+  const pintarSeLivre = (horizontal: boolean, a: number, b: number) => {
+    for (let k = -maxEsp; k <= maxEsp; k++) {
+      const [x, y] = horizontal ? [b, a + k] : [a + k, b];
+      if (x < 0 || y < 0 || x >= w || y >= h) continue;
+      const i = y * w + x;
+      if (pintado[i] || (Math.abs(k) <= 2 && px[i]! < TINTA)) return;
+    }
+    const [x, y] = horizontal ? [b, a] : [a, b];
+    if (x < 0 || y < 0 || x >= w || y >= h) return;
+    saida[y * w + x] = 0;
+    pintado[y * w + x] = 1;
+  };
+  // A linha de verdade tem fundo liso dos dois lados, logo ao lado dela: o tom de cada lado fica
+  // parado, e só muda de vez em quando (a divisa que atravessa a zebra passa do azul ao branco uma vez
+  // por linha da tabela). A borda da letra branca em negrito, com a sombra escura embaixo, também é um
+  // "vale" comprido, mas colada nela está a letra, que vai e volta a cada poucos pixels (o cabeçalho do
+  // print real do usuário, 01/12/2026). A 2 px da linha, e não mais longe: o Excel alinha o texto
+  // embaixo, e a 6 px da linha de baixo da célula já está o pé das letras.
+  const ladosLisos = (s: Segmento, horizontal: boolean) => {
+    for (const lado of [s.ini - 2, s.fim + 2]) {
+      let parados = 0;
+      let total = 0;
+      let antes = -1;
+      for (let b = s.de; b < s.ate; b++) {
+        const t = horizontal ? em(b, lado) : em(lado, b);
+        // Até 12 tons: o halo da letra que acaba logo acima da linha (238–242 no azul de 233) ainda é
+        // fundo; a letra muda mais de 100.
+        if (antes >= 0) {
+          total++;
+          if (Math.abs(t - antes) <= VALE) parados++;
+        }
+        antes = t;
       }
-      const idx = (a: number, b: number) => (horizontal ? a * w + b : b * w + a);
+      // 80%: a perna do "g" e do "ç" encosta na linha de vez em quando.
+      if (total > 0 && parados < 0.8 * total) return false;
+    }
+    return true;
+  };
+
+  // 1. A linha cinza: o vale.
+  for (const horizontal of [true, false]) {
+    const marca = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const fundo = horizontal
+          ? Math.min(em(x, y - d), em(x, y + d))
+          : Math.min(em(x - d, y), em(x + d, y));
+        if (px[y * w + x]! + VALE <= fundo) marca[y * w + x] = 1;
+      }
+    }
+    const finos = soFinos(corridas(marca, w, h, minimo, horizontal), w, h, maxEsp, horizontal);
+    const idx = (a: number, b: number) => (horizontal ? a * w + b : b * w + a);
+    for (const s of segmentos(finos, w, h, horizontal)) {
+      if (s.ate - s.de < minimo) continue;
+      if (!ladosLisos(s, horizontal)) continue;
       let marcados = 0;
       let tinta = 0;
       for (let a = s.ini; a <= s.fim; a++) {
@@ -263,18 +324,199 @@ export function escurecerLinhasClaras(img: ImagemCinza, pxPorPt: number): Imagem
           if (px[i]! < TINTA) tinta++;
         }
       }
-      if (tinta > 0.1 * marcados) continue; // já é preta: `linhasDaImagem` a acha sozinha
-      for (let b = s.de; b < s.ate; b++) {
-        let escuro = 255;
+      if (tinta > 0.1 * marcados) continue; // já é preta
+      // Pintada com 1 px: a linha preta de 2 px ou mais tem "borda de faixa escura" em cima e embaixo, e
+      // `faixasDaImagem` juntava a de baixo de uma linha com a da seguinte — a linha da tabela inteira
+      // virava uma faixa, lida de uma vez, por cima das divisas (o print real do usuário, 01/12/2026).
+      // Reta (até 3 px de altura no todo): a fileira mais escura, inteira. Torta: o mais escuro de cada corte.
+      const pontos: number[] = [];
+      if (s.fim - s.ini <= 3) {
+        let melhor = s.ini;
+        let menor = Infinity;
         for (let a = s.ini; a <= s.fim; a++) {
-          const i = idx(a, b);
-          if (finos[i] && px[i]! < escuro) escuro = px[i]!;
+          let soma = 0;
+          for (let b = s.de; b < s.ate; b++) soma += px[idx(a, b)]!;
+          if (soma < menor) {
+            menor = soma;
+            melhor = a;
+          }
         }
-        const limite = escuro + (BRANCO - escuro) / 2;
-        for (let a = s.ini; a <= s.fim; a++) {
-          const i = idx(a, b);
-          if (finos[i] && px[i]! <= limite) saida[i] = 0;
+        for (let b = s.de; b < s.ate; b++) pontos.push(melhor, b);
+      } else {
+        for (let b = s.de; b < s.ate; b++) {
+          let melhor = -1;
+          for (let a = s.ini; a <= s.fim; a++) {
+            const i = idx(a, b);
+            if (finos[i] && (melhor < 0 || px[i]! < px[idx(melhor, b)]!)) melhor = a;
+          }
+          if (melhor >= 0) pontos.push(melhor, b);
         }
+      }
+      candidatas.push({
+        horizontal,
+        comprimento: s.ate - s.de,
+        pontos,
+        divisa: horizontal ? null : s,
+      });
+    }
+  }
+
+  // 2. A troca de faixa, deitada: o tom parado em cima, outro tom parado embaixo, os dois claros. Entre
+  // eles cabem até 4 fileiras de passagem (o print reduzido borra a troca; a do cabeçalho do usuário
+  // tinha 3).
+  const degrau = new Uint8Array(w * h);
+  for (let y = 4; y < h - 3; y++) {
+    for (let x = 0; x < w; x++) {
+      const a2 = px[(y - 4) * w + x]!;
+      const a = px[(y - 3) * w + x]!;
+      const b = px[(y + 2) * w + x]!;
+      const b2 = px[(y + 3) * w + x]!;
+      if (
+        Math.abs(a - b) >= DEGRAU &&
+        Math.abs(a - a2) <= PARADO &&
+        Math.abs(b - b2) <= PARADO &&
+        Math.min(a, b) >= TINTA
+      ) {
+        degrau[y * w + x] = 1;
+      }
+    }
+  }
+  // A troca nítida marca até 6 fileiras (a janela acima): a espessura máxima é a da janela.
+  const trocas = soFinos(corridas(degrau, w, h, minimo, true), w, h, Math.max(maxEsp, 6), true);
+  for (const s of segmentos(trocas, w, h, true)) {
+    if (s.ate - s.de < minimo) continue;
+    const y = Math.round(s.pos);
+    const pontos: number[] = [];
+    for (let x = s.de; x < s.ate; x++) pontos.push(y, x);
+    candidatas.push({ horizontal: true, comprimento: s.ate - s.de, pontos, divisa: null });
+  }
+
+  // As linhas pintadas da mais comprida para a mais curta: perto de uma linha, ganha a que vai mais
+  // longe. Os pedacinhos falsos embaixo das letras brancas do cabeçalho, a 5 px da borda dele, eram
+  // pintados antes e abriam buraco na borda de verdade (o print real do usuário, 01/12/2026).
+  candidatas.sort((p, q) => q.comprimento - p.comprimento);
+  for (const c of candidatas) {
+    for (let k = 0; k < c.pontos.length; k += 2)
+      pintarSeLivre(c.horizontal, c.pontos[k]!, c.pontos[k + 1]!);
+    if (c.divisa) divisas.push(c.divisa);
+  }
+
+  // 3. A divisa de coluna atravessa a faixa colorida: os pedaços na mesma altura de x, ligados.
+  const grupos: Segmento[][] = [];
+  for (const s of [...divisas].sort((p, q) => p.pos - q.pos)) {
+    const g = grupos.find((g) => Math.abs(g[g.length - 1]!.pos - s.pos) <= 2);
+    if (g) g.push(s);
+    else grupos.push([s]);
+  }
+  // Algo escrito no caminho (o título que passa por cima da divisa): não atravessa.
+  const livre = (x: number, de: number, ate: number) => {
+    for (let y = de; y < ate; y++) {
+      for (let dx = -1; dx <= 1; dx++) if (em(x + dx, y) < TINTA) return false;
+    }
+    return true;
+  };
+  const pintar = (x: number, de: number, ate: number) => {
+    for (let y = Math.max(0, de); y < Math.min(h, ate); y++) saida[y * w + x] = 0;
+  };
+  const extensoes: { x: number; de: number; ate: number }[] = [];
+  for (const g of grupos) {
+    g.sort((p, q) => p.de - q.de);
+    const x = Math.round(g.reduce((soma, s) => soma + s.pos, 0) / g.length);
+    for (let k = 1; k < g.length; k++) {
+      const p = g[k - 1]!;
+      const q = g[k]!;
+      const vao = q.de - p.ate;
+      if (vao <= 0 || vao > VAO_DA_DIVISA * Math.max(p.ate - p.de, q.ate - q.de)) continue;
+      if (livre(x, p.ate, q.de)) pintar(x, p.ate, q.de);
+    }
+    // O maior fim, não o do último: a mesma borda às vezes vem com um pedaço repetido, mais curto.
+    extensoes.push({ x, de: g[0]!.de, ate: Math.max(...g.map((s) => s.ate)) });
+  }
+  // A divisa que começa mais embaixo (ou acaba mais em cima) que as inteiras vai até onde elas vão: no
+  // print do usuário, a de "Nome do Produto" | "Receita" só existia da 3ª linha para baixo, e o
+  // cabeçalho e a 1ª linha dessas duas colunas viravam uma célula só. Inteiras: as de 90% da mais
+  // comprida ou mais (as bordas da tabela, ao menos); estendidas: as de ao menos metade dela, e só se
+  // nada escrito estiver no caminho.
+  const maior = Math.max(0, ...extensoes.map((e) => e.ate - e.de));
+  const compridas = extensoes.filter((e) => e.ate - e.de >= 0.5 * maior);
+  const inteiras = extensoes.filter((e) => e.ate - e.de >= 0.9 * maior);
+  if (compridas.length >= 3 && inteiras.length >= 2) {
+    const topo = Math.min(...inteiras.map((e) => e.de));
+    const pe = Math.max(...inteiras.map((e) => e.ate));
+    for (const e of compridas) {
+      if (e.de > topo && livre(e.x, topo, e.de)) pintar(e.x, topo, e.de);
+      if (e.ate < pe && livre(e.x, e.ate, pe)) pintar(e.x, e.ate, pe);
+    }
+  }
+  return { largura: w, altura: h, px: saida };
+}
+
+/** O botão de filtro é claro e quase cheio (a seta ocupa pouco)... */
+const CHEIO_DO_BOTAO = 0.75;
+/** ...e fica numa faixa de cor (o cabeçalho da tabela formatada): o contorno dele é mais escuro que isto. */
+const FAIXA_EM_VOLTA = 200;
+
+/**
+ * 1b. O botão de filtro do Excel (o quadradinho claro com a seta, no fim de cada título da tabela
+ * formatada) é apagado: lido junto com o título, ele virava letra ("Receitam", "— À"). É uma mancha
+ * clara, quadrada, quase cheia, do tamanho de uma letra ou pouco mais, sobre uma faixa de cor; a letra
+ * branca do título não é assim (o "O" é vazado, o "I" é fino). `letra`: a altura da letra, em pixels.
+ */
+export function apagarBotoesDeFiltro(img: ImagemCinza, letra: number): ImagemCinza {
+  const { largura: w, altura: h, px } = img;
+  const em = (x: number, y: number) => (x < 0 || y < 0 || x >= w || y >= h ? 255 : px[y * w + x]!);
+  // 225: a borda cinza do botão (150–217, no print do usuário) o separa da letra branca que encosta
+  // nele ("Produt▼"); com 215, os dois viravam uma mancha só e o botão ficava.
+  const claro = (i: number) => px[i]! >= 225;
+  const visto = new Uint8Array(w * h);
+  const pilha = new Int32Array(w * h);
+  const saida = new Uint8Array(px);
+  for (let inicio = 0; inicio < w * h; inicio++) {
+    if (visto[inicio] || !claro(inicio)) continue;
+    let topo = 0;
+    pilha[topo++] = inicio;
+    visto[inicio] = 1;
+    let x0 = w;
+    let x1 = -1;
+    let y0 = h;
+    let y1 = -1;
+    let n = 0;
+    let grande = false;
+    while (topo > 0) {
+      const i = pilha[--topo]!;
+      const x = i % w;
+      const y = (i - x) / w;
+      n++;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+      if (x1 - x0 > 3 * letra || y1 - y0 > 3 * letra) grande = true; // o fundo branco: segue marcando
+      for (const j of [i - w, i + w, x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1]) {
+        if (j >= 0 && j < w * h && !visto[j] && claro(j)) {
+          visto[j] = 1;
+          pilha[topo++] = j;
+        }
+      }
+    }
+    if (grande) continue;
+    const bw = x1 - x0 + 1;
+    const bh = y1 - y0 + 1;
+    if (bh < 0.7 * letra || bh > 2.5 * letra || bw < 0.75 * bh || bw > 1.33 * bh) continue;
+    if (n < CHEIO_DO_BOTAO * bw * bh) continue;
+    // O contorno, 3 px para fora: o tom da faixa em volta.
+    const volta: number[] = [];
+    for (let x = x0 - 3; x <= x1 + 3; x++) volta.push(em(x, y0 - 3), em(x, y1 + 3));
+    for (let y = y0 - 3; y <= y1 + 3; y++) volta.push(em(x0 - 3, y), em(x1 + 3, y));
+    volta.sort((a, b) => a - b);
+    const tom = volta[Math.floor(volta.length / 2)]!;
+    if (tom >= FAIXA_EM_VOLTA) continue;
+    // A borda cinza do botão fica de fora da mancha clara; ampliada, ela tem 2 px ou mais, e o resto
+    // dela era lido como ":" ("Volum:").
+    const folga = Math.max(2, Math.round(0.2 * letra));
+    for (let y = Math.max(0, y0 - folga); y <= Math.min(h - 1, y1 + folga); y++) {
+      for (let x = Math.max(0, x0 - folga); x <= Math.min(w - 1, x1 + folga); x++) {
+        saida[y * w + x] = tom;
       }
     }
   }
@@ -408,8 +650,24 @@ export function tracosEmPontos(
 
 /* --------------------------------- 2. A célula --------------------------------- */
 
-/** O miolo de uma célula, em pixels da imagem (sem a borda), e se o fundo dela é escuro. */
-export type Miolo = { x0: number; y0: number; x1: number; y1: number; escuro: boolean };
+/**
+ * O miolo de uma célula, em pixels da imagem (sem a borda), e se o fundo dela é escuro. `fundo`: o
+ * tom do fundo MÉDIO com letra clara (o cabeçalho azul da tabela formatada do Excel, ~142), que o
+ * recorte estica até o branco; no fundo escuro de verdade (a faixa preta), não vem.
+ */
+export type Miolo = {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  escuro: boolean;
+  fundo?: number;
+};
+
+/** O fundo médio só conta como "escuro" abaixo disto (acima, é o cinza das linhas de total). */
+const FUNDO_MEDIO = 190;
+/** A letra clara no fundo médio é ao menos isto mais clara que ele. */
+const LETRA_CLARA = 60;
 
 /** O miolo da célula entre as bordas dadas (px); `null` se ela está vazia. */
 export function mioloDaCelula(
@@ -428,15 +686,40 @@ export function mioloDaCelula(
   if (x1 - x0 < 3 || y1 - y0 < 3) return null;
   let soma = 0;
   for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) soma += img.px[y * w + x]!;
-  const escuro = soma / ((x1 - x0) * (y1 - y0)) < 110;
+  let escuro = soma / ((x1 - x0) * (y1 - y0)) < 110;
+  // O fundo médio (o tom mais comum, nem escuro nem claro) com mais letra clara que escura: a letra
+  // branca no cabeçalho colorido. Lida invertida, como a da faixa preta.
+  let fundo: number | undefined;
+  if (!escuro) {
+    const hist = new Uint32Array(256);
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) hist[semLinhas[y * w + x]!]!++;
+    let moda = 255;
+    for (let v = 0; v < 256; v++) if (hist[v]! > hist[moda]!) moda = v;
+    if (moda >= TINTA && moda < FUNDO_MEDIO) {
+      let claras = 0;
+      let escuras = 0;
+      for (let v = 0; v < 256; v++) {
+        if (v > moda + LETRA_CLARA) claras += hist[v]!;
+        else if (v < moda - LETRA_CLARA) escuras += hist[v]!;
+      }
+      if (claras > escuras && claras >= 6) {
+        escuro = true;
+        fundo = moda;
+      }
+    }
+  }
   let tinta = 0;
   for (let y = y0; y < y1; y++) {
     for (let x = x0; x < x1; x++) {
       const v = semLinhas[y * w + x]!;
-      if (escuro ? v > 160 : v < TINTA) tinta++;
+      if (fundo !== undefined ? v > fundo + LETRA_CLARA : escuro ? v > 160 : v < TINTA) tinta++;
     }
   }
-  return tinta < 6 ? null : { x0, y0, x1, y1, escuro };
+  if (tinta < 6) return null;
+  if (fundo === undefined) return { x0, y0, x1, y1, escuro };
+  // No fundo médio, 2 px a menos de cada lado: o apagado da linha da grade é branco, e invertido vira
+  // um risco escuro colado na borda, que a leitura das pontas (`tintaNaoLida`) lia como "I" ("I Data").
+  return { x0: x0 + 2, y0: y0 + 2, x1: x1 - 2, y1: y1 - 2, escuro, fundo };
 }
 
 /** Um recorte pronto para o OCR (cinza, texto escuro em fundo branco) e onde ele está na imagem. */
@@ -499,7 +782,15 @@ export function recortar(
         v(bx, ay) * fx * (1 - fy) +
         v(ax, by) * (1 - fx) * fy +
         v(bx, by) * fx * fy;
-      p = escuro ? 255 - p : fundo < 250 ? Math.min(255, (p * 255) / fundo) : p;
+      if (m.fundo !== undefined) {
+        // Fundo médio com letra clara: até o meio do caminho entre o fundo e o branco, é fundo (vira
+        // branco; o resto da borda clara da régua, na beira da célula, virava um "I"); daí até o
+        // branco, a letra, cada vez mais preta.
+        const limiar = m.fundo + (255 - m.fundo) / 2;
+        p = p <= limiar ? 255 : Math.max(0, 255 - ((p - limiar) * 255) / (255 - limiar));
+      } else {
+        p = escuro ? 255 - p : fundo < 250 ? Math.min(255, (p * 255) / fundo) : p;
+      }
       px[(Y + margem) * largura + X + margem] = Math.round(p);
     }
   }
@@ -758,6 +1049,74 @@ export function consensoDaColuna(textos: string[]): Map<string, string> {
     for (const t of ts) if (t !== canonico) saida.set(t, canonico);
   }
   return saida;
+}
+
+/* --------------------------- 6. A régua do Excel no print --------------------------- */
+
+/** A tabela montada, só o que a régua mexe (o `Secao` de tabela de `tabelas.ts`). */
+type TabelaMontada = {
+  celulas: string[][];
+  regioes: { linha: number; coluna: number; linhas: number; colunas: number }[];
+};
+
+/** "A" → 1, "Z" → 26, "AA" → 27; `null` se não for nome de coluna. */
+function numeroDaColuna(t: string): number | null {
+  const s = t.replace(/\?$/, "").trim();
+  if (!/^[A-Z]{1,3}$/.test(s)) return null;
+  let n = 0;
+  for (const l of s) n = n * 26 + (l.charCodeAt(0) - 64);
+  return n;
+}
+
+/** Ao menos 3 valores, quase todos (70%) seguidos de 1 em 1. */
+function seguidos(valores: (number | null)[]): boolean {
+  const lidos = valores.filter((v): v is number => v !== null);
+  if (lidos.length < 3 || lidos.length < 0.7 * valores.length) return false;
+  let passos = 0;
+  for (let i = 1; i < lidos.length; i++) if (lidos[i]! - lidos[i - 1]! === 1) passos++;
+  return passos >= 0.7 * (lidos.length - 1);
+}
+
+/**
+ * 6. O print do Excel muitas vezes leva a régua junto: as letras das colunas (A, B, C…) em cima e os
+ * números das linhas (1, 2, 3…) do lado (Imagem → Excel, 01/12/2026). Elas saem da tabela.
+ * - A linha de cima sai se, tirado o canto, só tem letras de coluna, e elas vêm em sequência (uma letra
+ *   perdida, ou duas numa célula só — "C D", quando a divisa da régua não foi achada —, ainda contam).
+ * - A coluna da esquerda sai junto se é de números (as duas réguas aparecem juntas no Excel; os números
+ *   podem vir grudados, "6789", quando as divisas dela não foram achadas). Sem a régua de letras em
+ *   cima, nada sai: uma coluna "Nº" de verdade (1, 2, 3…) fica.
+ */
+export function tirarReguaDoExcel<T extends TabelaMontada>(t: T): T {
+  const cima = t.celulas[0] ?? [];
+  // A primeira célula é o canto (vazio, ou o triângulo lido como alguma coisa).
+  const pedacos = cima
+    .slice(1)
+    .flatMap((c) => c.replace(/\?/g, " ").trim().split(/\s+/))
+    .filter((p) => p !== "");
+  const letras = pedacos.map(numeroDaColuna);
+  if (pedacos.length < 3 || letras.some((n) => n === null)) return t;
+  if (!seguidos(letras)) return t;
+  const lado = t.celulas
+    .slice(1)
+    .map((l) => (l[0] ?? "").replace(/\?/g, "").trim())
+    .filter((c) => c !== "");
+  const numeros = lado.filter((c) => /^\d[\d\s]*$/.test(c)).length;
+  const dc = lado.length > 0 && numeros >= 0.7 * lado.length ? 1 : 0;
+  const celulas = t.celulas.slice(1).map((l) => l.slice(dc));
+  const regioes = t.regioes
+    .filter((r) => r.linha + r.linhas > 1 && r.coluna + r.colunas > dc)
+    .map((r) => {
+      const linha = Math.max(0, r.linha - 1);
+      const coluna = Math.max(0, r.coluna - dc);
+      return {
+        ...r,
+        linha,
+        coluna,
+        linhas: r.linha + r.linhas - 1 - linha,
+        colunas: r.coluna + r.colunas - dc - coluna,
+      };
+    });
+  return { ...t, celulas, regioes };
 }
 
 /* ----------------------------- 5. O tamanho da letra ----------------------------- */

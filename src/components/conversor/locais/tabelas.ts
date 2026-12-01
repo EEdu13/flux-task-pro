@@ -205,12 +205,28 @@ function colunaDe(t: Trecho, colunas: Coluna[]): number {
 }
 
 const DATA = /^(\d{2})\/(\d{2})\/(\d{4})(?:\s+(\d{2}):(\d{2})(?::(\d{2}))?)?$/;
+/** A data com o mês por extenso, como o Excel mostra ("22-ago-09", "5-jan-2014", "3/out/16"). */
+const DATA_COM_MES = /^(\d{1,2})([-/ ])([a-zç]{3})\.?\2(\d{2}|\d{4})$/i;
+const MESES = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
 const NUMERO = /^(R\$\s?)?(\(?)(-?)\s?(\d{1,3}(?:\.\d{3})+|\d+)(?:,(\d+))?(\)?)(-?)$/;
 
 /** 4. O valor de uma célula, lido como no Brasil. */
 export function lerValor(bruto: string): Celula {
   const texto = bruto.replace(/\u00a0/g, " ").trim();
   if (!texto) return null;
+
+  // Desde 01/12/2026 (o print de uma tabela do Excel, no Imagem → Excel): "22-ago-09" é data. O ano
+  // de 2 dígitos segue a regra do Excel: até 29 é 20xx; de 30 em diante, 19xx.
+  const m = DATA_COM_MES.exec(texto);
+  const mes = m ? MESES.indexOf(m[3]!.toLowerCase()) : -1;
+  if (m && mes >= 0) {
+    const dia = Number(m[1]);
+    const curto = m[4]!.length === 2;
+    const ano = curto ? Number(m[4]) + (Number(m[4]) < 30 ? 2000 : 1900) : Number(m[4]);
+    const data = new Date(ano, mes, dia);
+    const valida = data.getFullYear() === ano && data.getMonth() === mes && data.getDate() === dia;
+    return valida ? { data } : texto;
+  }
 
   const d = DATA.exec(texto);
   if (d) {

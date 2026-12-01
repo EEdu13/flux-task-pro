@@ -1,7 +1,13 @@
 import { gerarXlsx, TIPO_XLSX } from "@/lib/planilha-xlsx";
 import { ErroDeConversao, type AoExecutar, type Resultado } from "../tipos";
 import { blobDe, liberarCanvas, nomeBase, pararSeCancelado, respirar } from "./arquivos";
-import { alturaDasLetras, escurecerLinhasClaras, type ImagemCinza } from "./grade-da-imagem";
+import {
+  alturaDasLetras,
+  apagarBotoesDeFiltro,
+  realcarGrade,
+  tirarReguaDoExcel,
+  type ImagemCinza,
+} from "./grade-da-imagem";
 import { decodificarImagem } from "./imagem";
 import { abrirLeitores, cinzaDoCanvas, lerRegioes, type Leitores } from "./tabela-em-imagem";
 import { montarAbas, montarPagina, type RegiaoParaLer } from "./tabelas";
@@ -102,22 +108,22 @@ export async function imagemParaExcel(arquivos: File[], ao: AoExecutar): Promise
     ao.progresso(0.05);
     await respirar();
 
-    // A grade cinza do print sem bordas vira preta antes, para ser achada como a de bordas.
-    const desenhar = async (r: RegiaoParaLer): Promise<ImagemCinza> =>
-      escurecerLinhasClaras(
-        cinzaDaImagem(
-          bitmap,
-          {
-            x: r.x0 * nativa,
-            y: r.y0 * nativa,
-            largura: (r.x1 - r.x0) * nativa,
-            altura: (r.y1 - r.y0) * nativa,
-          },
-          Math.max(1, Math.ceil((r.x1 - r.x0) * r.pxPorPt)),
-          Math.max(1, Math.ceil((r.y1 - r.y0) * r.pxPorPtY)),
-        ),
-        r.pxPorPt,
+    // Antes da leitura: os botões de filtro saem, e a grade do print (linha cinza, troca de faixa,
+    // divisa escondida pela faixa) vira preta, para ser achada como a de bordas.
+    const desenhar = async (r: RegiaoParaLer): Promise<ImagemCinza> => {
+      const img = cinzaDaImagem(
+        bitmap,
+        {
+          x: r.x0 * nativa,
+          y: r.y0 * nativa,
+          largura: (r.x1 - r.x0) * nativa,
+          altura: (r.y1 - r.y0) * nativa,
+        },
+        Math.max(1, Math.ceil((r.x1 - r.x0) * r.pxPorPt)),
+        Math.max(1, Math.ceil((r.y1 - r.y0) * r.pxPorPtY)),
       );
+      return realcarGrade(apagarBotoesDeFiltro(img, ALTURA_DA_LETRA_PT * r.pxPorPt), r.pxPorPt);
+    };
     leitores = await abrirLeitores(ao.sinal);
     ao.progresso(0.1);
     const lido = await lerRegioes(desenhar, regioes, leitores, {
@@ -131,7 +137,10 @@ export async function imagemParaExcel(arquivos: File[], ao: AoExecutar): Promise
       );
     }
 
-    const secoes = lido.regioes.flatMap((r) => montarPagina(r.trechos, r.tracos, alturaPt).secoes);
+    // A régua do Excel (A, B, C… em cima; 1, 2, 3… do lado), quando veio no print, sai da tabela.
+    const secoes = lido.regioes
+      .flatMap((r) => montarPagina(r.trechos, r.tracos, alturaPt).secoes)
+      .map((s) => (s.tipo === "tabela" ? tirarReguaDoExcel(s) : s));
     const abas = montarAbas([{ altura: alturaPt, secoes }], "por-pagina");
     const planilha = gerarXlsx(abas.map((a) => ({ ...a, nome: "Tabela", cabecalho: false })));
     ao.progresso(1);
