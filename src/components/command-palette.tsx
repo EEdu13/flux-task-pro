@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { MEU_MES_LIBERADO } from "@/lib/meu-mes-liberado";
+import { RETROSPECTIVA_DO_ANO_LIBERADA } from "@/lib/retrospectiva-liberada";
 import { Command } from "cmdk";
 import { useNavigate } from "@tanstack/react-router";
 import { TravaScroll } from "@/components/trava-scroll";
@@ -20,6 +21,7 @@ import {
   DoorOpen,
   Search,
   Gift,
+  Trees,
   ArrowRightLeft,
   ClipboardList,
 } from "lucide-react";
@@ -241,6 +243,9 @@ export function CommandPalette() {
                 { to: "/calendario", label: "Calendário", icon: Calendar },
                 ...(MEU_MES_LIBERADO
                   ? [{ to: "/meu-mes", label: "Meu mês (retrospectiva)", icon: Gift }]
+                  : []),
+                ...(RETROSPECTIVA_DO_ANO_LIBERADA
+                  ? [{ to: "/meu-ano", label: "Meu ano (retrospectiva)", icon: Trees }]
                   : []),
                 { to: "/relatorios", label: "Relatórios", icon: BarChart3 },
                 { to: "/configuracoes", label: "Configurações", icon: Settings },

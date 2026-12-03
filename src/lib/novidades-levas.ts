@@ -13,19 +13,29 @@
  */
 export const VERSAO_DO_GANTT = "2026-11-18-gantt";
 export const VERSAO_DA_ESTRUTURA = "2026-11-26-estrutura";
+/**
+ * A leva da Retrospectiva do ano (02/12/2026), para TODOS. São duas versões porque o "já vi" é um
+ * só: a "com estrutura" diz que viu tudo; a "sem estrutura" diz que viu o Gantt e a retrospectiva,
+ * e a leva da estrutura ainda pode chegar se a pessoa um dia ganhar uma equipe.
+ */
+export const VERSAO_DA_RETROSPECTIVA = "2026-12-02-retrospectiva";
+export const VERSAO_DA_RETROSPECTIVA_SEM_ESTRUTURA = "2026-12-02-retrospectiva-sem-estrutura";
 
 export interface LevasDaJanela {
   gantt: boolean;
   estrutura: boolean;
+  retrospectiva: boolean;
 }
 
 export function levasDaJanela(
   visto: string | null | undefined,
   temEstrutura: boolean,
 ): LevasDaJanela {
-  const viuEstrutura = visto === VERSAO_DA_ESTRUTURA;
-  const viuGantt = viuEstrutura || visto === VERSAO_DO_GANTT;
-  return { gantt: !viuGantt, estrutura: temEstrutura && !viuEstrutura };
+  const viuRetroCom = visto === VERSAO_DA_RETROSPECTIVA;
+  const viuRetro = viuRetroCom || visto === VERSAO_DA_RETROSPECTIVA_SEM_ESTRUTURA;
+  const viuEstrutura = viuRetroCom || visto === VERSAO_DA_ESTRUTURA;
+  const viuGantt = viuRetro || viuEstrutura || visto === VERSAO_DO_GANTT;
+  return { gantt: !viuGantt, estrutura: temEstrutura && !viuEstrutura, retrospectiva: !viuRetro };
 }
 
 /**
@@ -40,15 +50,31 @@ export function levasPendentes(
 ): LevasDaJanela {
   const a = levasDaJanela(local, temEstrutura);
   const b = levasDaJanela(banco, temEstrutura);
-  return { gantt: a.gantt && b.gantt, estrutura: a.estrutura && b.estrutura };
+  return {
+    gantt: a.gantt && b.gantt,
+    estrutura: a.estrutura && b.estrutura,
+    retrospectiva: a.retrospectiva && b.retrospectiva,
+  };
 }
 
-export const haLevaParaVer = (l: LevasDaJanela): boolean => l.gantt || l.estrutura;
+export const haLevaParaVer = (l: LevasDaJanela): boolean =>
+  l.gantt || l.estrutura || l.retrospectiva;
 
 /**
- * O que guardar ao fechar a janela: quem tem estrutura viu tudo; quem não tem só viu até o Gantt,
- * e a leva da estrutura ainda pode chegar para ele.
+ * O que guardar ao fechar a janela. Todo mundo viu até a retrospectiva; a estrutura conta como
+ * vista para quem tem equipe agora OU já a tinha visto antes (`estruturaJaVista`, lido das duas
+ * fontes do "já vi"), para que fechar esta leva não faça a da estrutura voltar.
  */
-export function versaoAoFechar(temEstrutura: boolean): string {
-  return temEstrutura ? VERSAO_DA_ESTRUTURA : VERSAO_DO_GANTT;
+export function versaoAoFechar(temEstrutura: boolean, estruturaJaVista = false): string {
+  return temEstrutura || estruturaJaVista
+    ? VERSAO_DA_RETROSPECTIVA
+    : VERSAO_DA_RETROSPECTIVA_SEM_ESTRUTURA;
+}
+
+/** Se alguma das duas fontes do "já vi" diz que a leva da estrutura já foi vista. */
+export function estruturaJaVista(
+  local: string | null | undefined,
+  banco: string | null | undefined,
+): boolean {
+  return !levasPendentes(local, banco, true).estrutura;
 }

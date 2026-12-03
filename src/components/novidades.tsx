@@ -54,6 +54,7 @@ import {
   Truck,
   TriangleAlert,
 } from "lucide-react";
+import { useNavigate } from "@tanstack/react-router";
 import { useFluxo } from "@/lib/fluxo-store";
 import { primeiroNome } from "@/integrations/iam/types";
 import { carregarAvataresDe, type AvatarConfig } from "@/lib/avatar-3d";
@@ -62,6 +63,7 @@ import { ESTILO_DO_ACENTO } from "@/components/conversor/acento";
 import { BLOCOS, BLOCOS_PRONTOS } from "@/components/conversor/blocos";
 import { estadoDaEstrutura, useEstrutura } from "@/lib/estrutura-cliente";
 import {
+  estruturaJaVista,
   haLevaParaVer,
   levasDaJanela,
   levasPendentes,
@@ -98,7 +100,21 @@ type Tela = {
   /** Apresentada pelo avatar de alguém de um setor sorteado (leva de 06/11/2026). */
   apresenta?: boolean;
   Ilustracao: (p: { pessoaId: string }) => React.ReactElement;
+  /** Quando a tela é a última, o botão principal leva para cá em vez de só fechar. */
+  acao?: { rotulo: string; para: string };
 };
+
+/* A leva da RETROSPECTIVA DO ANO (02/12/2026), para TODOS: o ano de cada pessoa no CONECTA, com
+   os anéis de crescimento, o avatar parabenizando e o cartão para postar no mural. */
+export const TELAS_DA_RETROSPECTIVA: Tela[] = [
+  {
+    titulo: "Chegou a sua Retrospectiva 2026",
+    texto:
+      "O seu ano no CONECTA, contado pelo seu avatar: as tarefas que você concluiu, as principais entregas, o seu horário nobre, com quem mais trabalhou e o seu perfil do ano. Segure a tela para pausar, toque para avançar e, no fim, poste o seu cartão no Mural. Fica em Meu ano, no menu.",
+    Ilustracao: IlustracaoRetrospectiva,
+    acao: { rotulo: "Ver o meu ano", para: "/meu-ano" },
+  },
+];
 
 /* A leva do GANTT (pedido do Eduardo, 05/11/2026; montada em 18/11/2026, no ar desde 19/11/2026),
    para TODOS: a visão geral e a aba do projeto, arrastar para replanejar e as dependências. Segue
@@ -308,7 +324,7 @@ export function Novidades() {
   /* As telas DESTA abertura: a leva do Gantt (para quem ainda não a viu) e a da estrutura (para quem
      tem equipe para enviar), escolhidas ANTES de abrir, porque os apresentadores são sorteados uma
      vez e a lista não pode mudar de tamanho com a janela aberta. A prévia mostra a da estrutura. */
-  const [telas, setTelas] = useState<Tela[]>(TELAS_DA_ESTRUTURA);
+  const [telas, setTelas] = useState<Tela[]>(TELAS_DA_RETROSPECTIVA);
   /* O que guardar ao fechar (`null` na prévia, que não mexe no "já vi"). */
   const aGravar = useRef<string | null>(null);
   const previaAberta = useRef(false);
@@ -324,13 +340,15 @@ export function Novidades() {
     if (new URLSearchParams(window.location.search).get("novidades") === "1") {
       if (previaAberta.current) return;
       previaAberta.current = true;
-      setTelas(TELAS_DA_ESTRUTURA);
+      setTelas(TELAS_DA_RETROSPECTIVA);
       aGravar.current = null;
       setIndice(0);
       setAberta(true);
       return;
     }
     if (!estruturaPronta) return;
+    // Não abre por cima da própria retrospectiva; chega na próxima entrada.
+    if (window.location.pathname === "/meu-ano") return;
     const e = estadoDaEstrutura();
     const tem = e.pronto && e.aberta && e.equipes.length > 0;
     let local: string | null = null;
@@ -354,11 +372,13 @@ export function Novidades() {
           }
           return;
         }
+        /* A retrospectiva fica por último: o botão dela leva para "Meu ano". */
         setTelas([
           ...(levas.gantt ? TELAS_DO_GANTT : []),
           ...(levas.estrutura ? TELAS_DA_ESTRUTURA : []),
+          ...(levas.retrospectiva ? TELAS_DA_RETROSPECTIVA : []),
         ]);
-        aGravar.current = versaoAoFechar(tem);
+        aGravar.current = versaoAoFechar(tem, estruturaJaVista(local, p.novidades));
         setIndice(0);
         // Um respiro depois do login, para não brigar com a tela entrando.
         window.setTimeout(() => vivo && setAberta(true), 1200);
@@ -388,6 +408,7 @@ export function Novidades() {
     setIndice(para);
   };
 
+  const navegar = useNavigate();
   const apresentadores = useApresentadores(aberta, telas.length);
   const ultima = indice === telas.length - 1;
   const tela = telas[indice]!;
@@ -476,10 +497,14 @@ export function Novidades() {
                 <button
                   type="button"
                   autoFocus
-                  onClick={() => (ultima ? marcarComoVista() : ir(indice + 1))}
+                  onClick={() => {
+                    if (!ultima) return ir(indice + 1);
+                    marcarComoVista();
+                    if (tela.acao) void navegar({ to: tela.acao.para });
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-md bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground shadow-sm transition hover:brightness-110"
                 >
-                  {ultima ? "Bora usar!" : "Próximo"}
+                  {ultima ? (tela.acao?.rotulo ?? "Bora usar!") : "Próximo"}
                   {!ultima && <ArrowRight className="h-4 w-4" />}
                 </button>
               </div>
@@ -1034,6 +1059,102 @@ function IlustracaoAvatar() {
         </span>
       </div>
       <Cursor r={r} />
+    </Palco>
+  );
+}
+
+/* ————— Retrospectiva do ano: os anéis crescendo e o boneco parabenizando ————— */
+
+/** Um anel de árvore torto, o mesmo desenho dos anéis da retrospectiva. */
+function anelTorto(r: number, semente: number): string {
+  const pts: string[] = [];
+  for (let i = 0; i <= 72; i++) {
+    const a = (i / 72) * Math.PI * 2;
+    const k = 1 + 0.03 * Math.sin(3 * a + semente * 1.7) + 0.018 * Math.sin(7 * a + semente * 0.9);
+    pts.push(`${(Math.cos(a) * r * k).toFixed(2)} ${(Math.sin(a) * r * k).toFixed(2)}`);
+  }
+  return `M ${pts.join(" L ")} Z`;
+}
+
+const ROTEIRO_RETRO: Passo[] = [
+  { id: "aneis", ms: 2600 },
+  { id: "fala", ms: 2200 },
+  { id: "numero", ms: 2600 },
+];
+
+function IlustracaoRetrospectiva() {
+  const r = useRoteiro(ROTEIRO_RETRO);
+  const aneis = [
+    { r: 24, g: 7, cor: "#9FC7A8" },
+    { r: 36, g: 12, cor: "#F5EFE0" },
+    { r: 50, g: 14, cor: "#E3B54E" },
+    { r: 61, g: 5, cor: "#F5EFE0" },
+  ];
+  return (
+    <Palco w={420} h={216}>
+      <div
+        className="absolute inset-0 overflow-hidden rounded-xl shadow-2xl"
+        style={{ background: "#143D31" }}
+      >
+        <div
+          className="absolute left-4 top-3 text-[10px] font-extrabold tracking-[0.2em]"
+          style={{ color: "#E3B54E" }}
+        >
+          ◆ RETROSPECTIVA 2026
+        </div>
+        <svg
+          viewBox="-75 -75 150 150"
+          className="absolute left-4 top-7 h-[176px] w-[176px]"
+          aria-hidden
+        >
+          {aneis.map((a, i) => (
+            <motion.path
+              key={`${i}-${r.p === 0}`}
+              d={anelTorto(a.r, i)}
+              fill="none"
+              stroke={a.cor}
+              strokeWidth={a.g}
+              strokeLinecap="round"
+              initial={{ pathLength: r.reduz ? 1 : 0 }}
+              animate={{ pathLength: 1 }}
+              transition={{ delay: 0.2 + i * 0.4, duration: 0.9 }}
+            />
+          ))}
+          <text textAnchor="middle" dy={5} fontSize={14} fontWeight={800} fill="#E3B54E">
+            2026
+          </text>
+        </svg>
+        <div className="absolute bottom-3 right-6">
+          <motion.div
+            animate={r.reduz ? {} : { y: [0, -6, 0] }}
+            transition={{ duration: 1.2, repeat: Infinity }}
+          >
+            <Boneco alto={120} camisa="#62c0ff" roupa="social" cabelo="#1f1f1f" estilo="topete" />
+          </motion.div>
+        </div>
+        <AnimatePresence>
+          {r.ja("fala") && (
+            <motion.div
+              initial={{ opacity: 0, scale: 0.6 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0 }}
+              className="absolute right-[86px] top-[34px] max-w-[150px] rounded-2xl px-3 py-2 text-[11px] font-bold leading-snug shadow-lg"
+              style={{ background: "#F5EFE0", color: "#0D241C", transformOrigin: "100% 100%" }}
+            >
+              {r.ja("numero") ? "284 entregas! Parabéns! 🎉" : "Preparei o seu ano. Vem ver!"}
+            </motion.div>
+          )}
+        </AnimatePresence>
+        <div className="absolute left-4 right-4 top-1.5 flex gap-1" aria-hidden>
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <span
+              key={i}
+              className="h-[2px] flex-1 rounded-full"
+              style={{ background: i <= r.p ? "#F5EFE0" : "#F5EFE033" }}
+            />
+          ))}
+        </div>
+      </div>
     </Palco>
   );
 }

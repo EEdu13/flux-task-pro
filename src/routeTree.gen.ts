@@ -23,6 +23,7 @@ import { Route as EstruturaRouteImport } from './routes/estrutura'
 import { Route as InboxRouteImport } from './routes/inbox'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as MetasRouteImport } from './routes/metas'
+import { Route as MeuAnoRouteImport } from './routes/meu-ano'
 import { Route as MeuMesRouteImport } from './routes/meu-mes'
 import { Route as MinhasTarefasRouteImport } from './routes/minhas-tarefas'
 import { Route as MuralRouteImport } from './routes/mural'
@@ -119,6 +120,11 @@ const LoginRoute = LoginRouteImport.update({
 const MetasRoute = MetasRouteImport.update({
   id: '/metas',
   path: '/metas',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const MeuAnoRoute = MeuAnoRouteImport.update({
+  id: '/meu-ano',
+  path: '/meu-ano',
   getParentRoute: () => rootRouteImport,
 } as any)
 const MeuMesRoute = MeuMesRouteImport.update({
@@ -275,6 +281,7 @@ export interface FileRoutesByFullPath {
   '/inbox': typeof InboxRoute
   '/login': typeof LoginRoute
   '/metas': typeof MetasRoute
+  '/meu-ano': typeof MeuAnoRoute
   '/meu-mes': typeof MeuMesRoute
   '/minhas-tarefas': typeof MinhasTarefasRoute
   '/mural': typeof MuralRoute
@@ -318,6 +325,7 @@ export interface FileRoutesByTo {
   '/inbox': typeof InboxRoute
   '/login': typeof LoginRoute
   '/metas': typeof MetasRoute
+  '/meu-ano': typeof MeuAnoRoute
   '/meu-mes': typeof MeuMesRoute
   '/minhas-tarefas': typeof MinhasTarefasRoute
   '/mural': typeof MuralRoute
@@ -362,6 +370,7 @@ export interface FileRoutesById {
   '/inbox': typeof InboxRoute
   '/login': typeof LoginRoute
   '/metas': typeof MetasRoute
+  '/meu-ano': typeof MeuAnoRoute
   '/meu-mes': typeof MeuMesRoute
   '/minhas-tarefas': typeof MinhasTarefasRoute
   '/mural': typeof MuralRoute
@@ -407,6 +416,7 @@ export interface FileRouteTypes {
     | '/inbox'
     | '/login'
     | '/metas'
+    | '/meu-ano'
     | '/meu-mes'
     | '/minhas-tarefas'
     | '/mural'
@@ -450,6 +460,7 @@ export interface FileRouteTypes {
     | '/inbox'
     | '/login'
     | '/metas'
+    | '/meu-ano'
     | '/meu-mes'
     | '/minhas-tarefas'
     | '/mural'
@@ -493,6 +504,7 @@ export interface FileRouteTypes {
     | '/inbox'
     | '/login'
     | '/metas'
+    | '/meu-ano'
     | '/meu-mes'
     | '/minhas-tarefas'
     | '/mural'
@@ -537,6 +549,7 @@ export interface RootRouteChildren {
   InboxRoute: typeof InboxRoute
   LoginRoute: typeof LoginRoute
   MetasRoute: typeof MetasRoute
+  MeuAnoRoute: typeof MeuAnoRoute
   MeuMesRoute: typeof MeuMesRoute
   MinhasTarefasRoute: typeof MinhasTarefasRoute
   MuralRoute: typeof MuralRoute
@@ -663,6 +676,13 @@ declare module '@tanstack/react-router' {
       path: '/metas'
       fullPath: '/metas'
       preLoaderRoute: typeof MetasRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/meu-ano': {
+      id: '/meu-ano'
+      path: '/meu-ano'
+      fullPath: '/meu-ano'
+      preLoaderRoute: typeof MeuAnoRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/meu-mes': {
@@ -883,6 +903,7 @@ const rootRouteChildren: RootRouteChildren = {
   InboxRoute: InboxRoute,
   LoginRoute: LoginRoute,
   MetasRoute: MetasRoute,
+  MeuAnoRoute: MeuAnoRoute,
   MeuMesRoute: MeuMesRoute,
   MinhasTarefasRoute: MinhasTarefasRoute,
   MuralRoute: MuralRoute,

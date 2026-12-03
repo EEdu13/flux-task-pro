@@ -1,6 +1,7 @@
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { fimDoPrazoEfetivo } from "@/lib/dias-uteis";
 import { MEU_MES_LIBERADO } from "@/lib/meu-mes-liberado";
+import { RETROSPECTIVA_DO_ANO_LIBERADA } from "@/lib/retrospectiva-liberada";
 import { motion } from "framer-motion";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { TravaScroll } from "@/components/trava-scroll";
@@ -36,6 +37,7 @@ import {
   MessageCircle,
   Newspaper,
   Gift,
+  Trees,
   BadgeDollarSign,
   ClipboardList,
   ArrowRightLeft,
@@ -91,6 +93,8 @@ const nav: { to: string; label: string; icon: typeof Home }[] = [
   // A retrospectiva do mês, como o Spotify Wrapped (19/10/2026).
   // Escondido até o lançamento — ver `meu-mes-liberado.ts`.
   ...(MEU_MES_LIBERADO ? [{ to: "/meu-mes", label: "Meu mês", icon: Gift }] : []),
+  // A Retrospectiva do ano, com os anéis de crescimento (02/12/2026).
+  ...(RETROSPECTIVA_DO_ANO_LIBERADA ? [{ to: "/meu-ano", label: "Meu ano", icon: Trees }] : []),
   // Sala de Realidade Virtual escondida por enquanto (16/10/2026): o avatar
   // foi para Configurações → Meu avatar e aparece no Início. A rota continua.
   { to: "/relatorios", label: "Relatórios", icon: BarChart3 },
