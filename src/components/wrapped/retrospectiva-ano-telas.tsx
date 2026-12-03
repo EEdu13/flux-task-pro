@@ -32,6 +32,15 @@ import type { AvatarConfig } from "@/lib/avatar-3d";
 import type { MeuAno, PessoaDoTop } from "@/lib/retrospectiva-ano.functions";
 import type { Gesto } from "@/components/rv/poses-de-reacao";
 import { avisarMuralPublicado, ehErroDeMuralInativo, MSG_MURAL_INATIVO } from "@/lib/mural-cliente";
+import {
+  CORES,
+  MANROPE,
+  SORA,
+  caminhoDoAnel,
+  desenharCartao,
+  geometriaDosAneis,
+  svgDoIcone,
+} from "@/components/wrapped/cartao-do-ano-imagem";
 
 /*
  * As telas da Retrospectiva do ano (02/12/2026).
@@ -49,20 +58,7 @@ const AvatarDoWrapped = lazy(() => import("@/components/wrapped/wrapped-avatar")
 
 const DURACAO_MS = 7000;
 const SEGURAR_MS = 180;
-const SORA = "'Sora Variable', 'Sora', system-ui, sans-serif";
-const MANROPE = "'Manrope Variable', 'Manrope', system-ui, sans-serif";
-
-const C = {
-  mata: "#143D31",
-  folha: "#1E5E47",
-  ouro: "#E3B54E",
-  creme: "#F5EFE0",
-  ipe: "#5E2E7A",
-  terra: "#9C4A2A",
-  eucalipto: "#155B57",
-  noite: "#14213A",
-  tinta: "#0D241C",
-} as const;
+const C = CORES;
 
 /** O tema de cada tela: o campo de cor, a cor do texto e o destaque. */
 type Tema = { fundo: string; texto: string; destaque: string };
@@ -536,22 +532,6 @@ function Fundo({ tema, parado }: { tema: Tema; parado: boolean }) {
   );
 }
 
-/** Um anel de árvore: um círculo levemente torto, sempre o mesmo para o mesmo índice. */
-function caminhoDoAnel(r: number, semente: number): string {
-  const pts: string[] = [];
-  const passos = 90;
-  for (let i = 0; i <= passos; i++) {
-    const a = (i / passos) * Math.PI * 2;
-    const k =
-      1 +
-      0.028 * Math.sin(3 * a + semente * 1.7) +
-      0.016 * Math.sin(7 * a + semente * 0.9) +
-      0.01 * Math.sin(11 * a + semente);
-    pts.push(`${(Math.cos(a) * r * k).toFixed(2)} ${(Math.sin(a) * r * k).toFixed(2)}`);
-  }
-  return `M ${pts.join(" L ")} Z`;
-}
-
 /* ————————————————— Peças ————————————————— */
 
 function Contador({ valor, formato }: { valor: number; formato?: (v: number) => string }) {
@@ -825,18 +805,7 @@ function AneisDoAno({
   tamanho?: "g" | "p";
   rotulos?: boolean;
 }) {
-  const max = Math.max(1, ...meses.map((m) => porMes[m]!));
-  const grossuras = meses.map((m) => 3 + 13 * (porMes[m]! / max));
-  const total = grossuras.reduce((s, g) => s + g + 4, 0);
-  const escala = Math.min(1.4, 66 / total);
-  let r = 26;
-  const aneis = meses.map((m, i) => {
-    const g = grossuras[i]! * escala;
-    r += g / 2 + 2;
-    const anel = { m, r, g, n: porMes[m]! };
-    r += g / 2 + 2;
-    return anel;
-  });
+  const { max, aneis } = geometriaDosAneis(meses, porMes);
   return (
     <div
       className={`relative ${tamanho === "g" ? "mx-auto w-[min(70vw,20rem)] md:mx-0" : "w-20 shrink-0"} aspect-square`}
@@ -1849,6 +1818,20 @@ function marcarPostado(ano: number): void {
     /* sem armazenamento: vale a memória da aba */
   }
 }
+/** "Postar de novo": quem apagou o post (ou quer mandar outro) solta o "já postei". */
+function desmarcarPostado(ano: number): void {
+  postadosNestaAba.delete(ano);
+  try {
+    localStorage.removeItem(chaveDoPostado(ano));
+  } catch {
+    /* sem armazenamento: valeu a memória da aba */
+  }
+}
+
+/** A legenda do post com a imagem do cartão: o cartão já traz os números. */
+function legendaDoCartao(d: MeuAno, persona: Persona): string {
+  return `MEU ${d.ano} NO CONECTA 🌳\nPERFIL DO ANO: ${persona.nome}`;
+}
 
 function textoDoResumo(d: MeuAno, s: Resumo, persona: Persona): string {
   const linhas = [`MEU ${d.ano} NO CONECTA`, "", `PERFIL DO ANO: ${persona.nome}`];
@@ -1885,7 +1868,9 @@ function CartaoResumo({
   const [postando, setPostando] = useState(false);
   const [postado, setPostado] = useState(() => jaPostou(d.ano));
   const enviando = useRef(false);
+  const cartaoRef = useRef<HTMLDivElement>(null);
   const Icone = persona.icone;
+  const etiqueta = nome ? `${nome.toUpperCase()} · ${d.ano} NO CONECTA` : `${d.ano} NO CONECTA`;
 
   const itens: { rotulo: string; valor: string }[] = [
     { rotulo: "TAREFAS", valor: fmt(d.concluidas) },
@@ -1914,8 +1899,55 @@ function CartaoResumo({
     enviando.current = true;
     setPostando(true);
     try {
-      const { publicarNoMural } = await import("@/lib/mural.functions");
-      await publicarNoMural({ data: { tipo: "geral", texto: textoDoResumo(d, s, persona) } });
+      /* A imagem do cartão primeiro. Se não der para desenhar, sai o texto de antes: o post nunca
+         fica vazio. */
+      const imagem = await desenharCartao({
+        ano: d.ano,
+        etiqueta,
+        perfil: persona.nome,
+        iconeSvg: svgDoIcone(
+          cartaoRef.current?.querySelector("[data-icone-persona]") ?? null,
+          C.tinta,
+        ),
+        meses: s.meses,
+        porMes: s.porMes,
+        itens: seis,
+        entrega: d.destaques[0] ? d.destaques[0].titulo.toUpperCase() : null,
+        parceria: parceria
+          ? {
+              rotulo: d.topParceiros[0] ? "PARCERIA DO ANO" : "MAIS CONVERSOU COM",
+              nome: nomeCurto(parceria.nome),
+            }
+          : null,
+      }).catch((e: unknown) => {
+        console.warn("retrospectiva: não deu para desenhar o cartão, vai só o texto", e);
+        return null;
+      });
+      const { publicarNoMural, excluirPostDoMural } = await import("@/lib/mural.functions");
+      const { id } = await publicarNoMural({
+        data: imagem
+          ? { tipo: "geral", texto: legendaDoCartao(d, persona), comFotos: true }
+          : { tipo: "geral", texto: textoDoResumo(d, s, persona) },
+      });
+      if (imagem) {
+        try {
+          const { enviarAnexo } = await import("@/lib/anexo.functions");
+          await enviarAnexo({
+            data: {
+              donoTipo: "mural",
+              donoId: id,
+              nome: `meu-${d.ano}-no-conecta.png`,
+              tipoMime: "image/png",
+              conteudo: imagem.dataUrl,
+            },
+          });
+        } catch (e) {
+          /* O post já existe e, sem a imagem, só tem a legenda: tira, e deixa tentar de novo. */
+          console.warn("retrospectiva: a imagem do cartão não subiu", e);
+          await excluirPostDoMural({ data: { id } }).catch(() => {});
+          throw new Error("A imagem do cartão não subiu, então nada foi postado. Tente de novo.");
+        }
+      }
       setPostado(true);
       marcarPostado(d.ano);
       avisarMuralPublicado();
@@ -1936,6 +1968,7 @@ function CartaoResumo({
   return (
     <div className="cursor-default" data-sem-toque>
       <motion.div
+        ref={cartaoRef}
         initial={{ opacity: 0, y: 20, rotate: -2 }}
         animate={{ opacity: 1, y: 0, rotate: 0 }}
         transition={{ duration: 0.7, ease: [0.16, 1, 0.3, 1] }}
@@ -1949,14 +1982,13 @@ function CartaoResumo({
         <div className="flex items-center gap-4 px-5 pb-4 pt-5" style={{ background: C.ouro }}>
           <AneisDoAno meses={s.meses} porMes={s.porMes} ano={d.ano} tamanho="p" rotulos={false} />
           <div className="min-w-0">
-            <Rotulinho>
-              {nome ? `${nome.toUpperCase()} · ${d.ano} NO CONECTA` : `${d.ano} NO CONECTA`}
-            </Rotulinho>
+            <Rotulinho>{etiqueta}</Rotulinho>
             <p
               className="mt-0.5 flex items-center gap-2 text-xl font-extrabold leading-tight md:text-2xl"
               style={{ fontFamily: SORA, letterSpacing: "-0.03em" }}
             >
-              <Icone className="h-5 w-5 shrink-0" strokeWidth={2.2} /> {persona.nome}
+              <Icone className="h-5 w-5 shrink-0" strokeWidth={2.2} data-icone-persona />{" "}
+              {persona.nome}
             </p>
           </div>
         </div>
@@ -2017,6 +2049,18 @@ function CartaoResumo({
           )}
           {postado ? "POSTADO NO MURAL" : "POSTAR NO MURAL"}
         </button>
+        {postado && (
+          <button
+            type="button"
+            onClick={() => {
+              desmarcarPostado(d.ano);
+              setPostado(false);
+            }}
+            className="rounded-full px-3 py-2.5 text-xs font-extrabold opacity-70 transition hover:underline hover:opacity-100"
+          >
+            POSTAR DE NOVO
+          </button>
+        )}
         <button
           type="button"
           onClick={aoFechar}
