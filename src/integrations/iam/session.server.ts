@@ -6,6 +6,7 @@
 // ler o token. E o navegador o anexa sozinho em toda chamada de server function,
 // sem precisarmos de middleware de cliente para isso.
 import { deleteCookie, getCookie, getRequest, setCookie } from "@tanstack/react-start/server";
+import { MAX_FATIAS, dividirToken, juntarToken, nomeDaFatia } from "./cookie-fatias";
 
 export const IAM_COOKIE = "fluxo_sessao";
 
@@ -72,17 +73,25 @@ export function definirSessao(token: string): void {
   const restante = exp ? exp - Math.floor(Date.now() / 1000) : null;
   const maxAge = restante && restante > 0 ? restante : FALLBACK_MAX_AGE_S;
 
-  setCookie(IAM_COOKIE, token, {
+  // Token acima de ~4 KB seria descartado em silêncio pelo navegador: vai em fatias
+  // (ver cookie-fatias.ts). Fatias de um login anterior maior são apagadas.
+  const fatias = dividirToken(token);
+  const opcoes = {
     httpOnly: true,
-    sameSite: "lax", // front e API são a mesma origem; não precisa de None
+    sameSite: "lax" as const, // front e API são a mesma origem; não precisa de None
     path: "/",
     secure: requisicaoSegura(),
     maxAge,
-  });
+  };
+  fatias.forEach((valor, i) => setCookie(nomeDaFatia(IAM_COOKIE, i + 1), valor, opcoes));
+  for (let n = fatias.length + 1; n <= MAX_FATIAS; n++) {
+    if (getCookie(nomeDaFatia(IAM_COOKIE, n)))
+      deleteCookie(nomeDaFatia(IAM_COOKIE, n), { path: "/" });
+  }
 }
 
 export function lerSessao(): string | null {
-  const token = getCookie(IAM_COOKIE);
+  const token = juntarToken(getCookie(IAM_COOKIE), (n) => getCookie(nomeDaFatia(IAM_COOKIE, n)));
   if (!token) return null;
   if (emitidoAntesDoCorte(token)) {
     limparSessao();
@@ -93,6 +102,10 @@ export function lerSessao(): string | null {
 
 export function limparSessao(): void {
   deleteCookie(IAM_COOKIE, { path: "/" });
+  for (let n = 2; n <= MAX_FATIAS; n++) {
+    if (getCookie(nomeDaFatia(IAM_COOKIE, n)))
+      deleteCookie(nomeDaFatia(IAM_COOKIE, n), { path: "/" });
+  }
 }
 
 /* ------------------------- Dispositivo conhecido ------------------------- */
