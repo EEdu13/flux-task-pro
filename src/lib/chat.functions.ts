@@ -1,8 +1,11 @@
 import { createServerFn } from "@tanstack/react-start";
 import {
+  MAX_TEXTO_DA_MENSAGEM,
   MENSAGENS_ATE_A_CITADA,
   MENSAGENS_NA_JANELA,
   MENSAGENS_POR_PAGINA,
+  type EventoDoGrupo,
+  type GrupoNaLista,
   type MensagemDoChat,
 } from "@/lib/conversa-do-chat";
 import { emojiValido } from "@/lib/reacoes.functions";
@@ -288,6 +291,78 @@ export const reagirNaMensagem = createServerFn({ method: "POST" })
   });
 
 /**
+ * A marca invisível dos avisos (cutucada, trator, emoji gigante) — ver
+ * `avisos-no-chat.ts`. Repetida aqui para o servidor não importar a tela.
+ */
+const MARCA_DE_AVISO = "⁣";
+
+/**
+ * Edita uma mensagem MINHA (08/12/2026). Sem prazo: o balão passa a mostrar
+ * "editada", nas duas pontas. Quem mandou é conferido no próprio UPDATE, pela
+ * sessão — o id da mensagem vem do cliente, o dono não.
+ *
+ * Não se edita aviso (a linha "chamou sua atenção" é um registro, não um texto
+ * da pessoa), nem se esvazia o texto de uma mensagem sem anexo — ela ficaria
+ * um balão vazio. Texto igual ao atual não grava nada.
+ */
+export const editarMensagem = createServerFn({ method: "POST" })
+  .validator((input: { mensagemId: string; corpo: string }) => {
+    const mensagemId = guid(input?.mensagemId, "Mensagem inválida");
+    const corpo = typeof input?.corpo === "string" ? input.corpo.trim() : "";
+    if (corpo.length > MAX_TEXTO_DA_MENSAGEM) throw new Error("Mensagem longa demais");
+    if (corpo.startsWith(MARCA_DE_AVISO)) throw new Error("Mensagem inválida");
+    return { mensagemId, corpo };
+  })
+  .handler(async ({ data }) => {
+    const { pessoaDaSessao } = await import("@/integrations/iam/identidade.server");
+    const eu = await pessoaDaSessao();
+
+    const { getPool, sql } = await import("@/integrations/db.server");
+    const pool = await getPool();
+    let res;
+    try {
+      res = await pool
+        .request()
+        .input("m", sql.UniqueIdentifier, data.mensagemId)
+        .input("eu", sql.Int, eu)
+        .input("corpo", sql.NVarChar(sql.MAX), data.corpo)
+        .input("marca", sql.NVarChar(1), MARCA_DE_AVISO)
+        .query(
+          `DECLARE @de INT, @para INT, @antes NVARCHAR(MAX);
+           SELECT @de = de_pessoa_id, @para = para_pessoa_id, @antes = corpo
+             FROM gestor.mensagens WHERE id = @m AND de_pessoa_id = @eu;
+           IF @de IS NULL THROW 50003, 'mensagem-invalida', 1;
+           IF LEFT(ISNULL(@antes, N''), 1) = @marca THROW 50004, 'aviso', 1;
+           IF @corpo = N'' AND NOT EXISTS (SELECT 1 FROM gestor.anexos
+                                           WHERE dono_tipo = 'mensagem' AND dono_id = @m)
+             THROW 50005, 'vazia', 1;
+           -- Comparação byte a byte: na colação do banco, "oi" e "Oi" são iguais.
+           DECLARE @mudou BIT = CASE WHEN CAST(ISNULL(@antes, N'') AS VARBINARY(MAX))
+                                        = CAST(@corpo AS VARBINARY(MAX)) THEN 0 ELSE 1 END;
+           IF @mudou = 1
+             UPDATE gestor.mensagens
+                SET corpo = NULLIF(@corpo, N''), editada_em = SYSDATETIMEOFFSET()
+              WHERE id = @m;
+           SELECT @de AS de, @para AS para, @mudou AS mudou;`,
+        );
+    } catch (e) {
+      const msg = String((e as Error)?.message);
+      if (msg.includes("mensagem-invalida"))
+        throw new Error("Só dá para editar as suas mensagens desta conversa.");
+      if (msg.includes("aviso")) throw new Error("Esse aviso não pode ser editado.");
+      if (msg.includes("vazia")) throw new Error("A mensagem não pode ficar vazia.");
+      throw e;
+    }
+    const { de, para, mudou } = res.recordset[0] as { de: number; para: number; mudou: boolean };
+    // A última mensagem da lista de conversas pode ser esta: as duas listas são descartadas.
+    if (mudou) {
+      const { conversaMudou } = await import("@/lib/sinal-das-conversas.server");
+      conversaMudou(de, para);
+    }
+    return { ok: true };
+  });
+
+/**
  * Limpa a conversa com alguém — PARA MIM, como o "Limpar conversa" do
  * WhatsApp (pedido do usuário, 08/10/2026). Nada é apagado: grava-se a hora
  * da limpeza, e eu passo a ver só o que veio depois. A outra pessoa continua
@@ -317,14 +392,35 @@ export const chatLimparConversa = createServerFn({ method: "POST" })
     return { ok: true };
   });
 
-/** Última mensagem por contato + não lidas — para a lista estilo WhatsApp. */
+/**
+ * Uma conversa na lista: com uma pessoa (`peer` = id dela) ou com um grupo
+ * (`peer` = `g:<id>`, e `grupo` preenchido — 08/12/2026).
+ */
+export type ConversaNaLista = {
+  peer: string;
+  body: string | null;
+  created_at: string;
+  from_user_id: string;
+  att_type: string | null;
+  unread: number;
+  /** Só no grupo: a última linha é um evento ("Ana adicionou Bruno"). */
+  evento?: EventoDoGrupo | null;
+  grupo?: GrupoNaLista;
+};
+
+/** Última mensagem por contato e por grupo + não lidas — para a lista estilo WhatsApp. */
 export const chatThreads = createServerFn({ method: "POST" }).handler(async () => {
   const { pessoaDaSessao } = await import("@/integrations/iam/identidade.server");
   const eu = await pessoaDaSessao();
 
   const { compartilhado } = await import("@/lib/cache-compartilhado.server");
   const { chaveDasConversas } = await import("@/lib/sinal-das-conversas.server");
-  return compartilhado(chaveDasConversas(eu), VALIDADE_DA_LISTA_MS, () => conversasDe(eu));
+  return compartilhado(chaveDasConversas(eu), VALIDADE_DA_LISTA_MS, async () => {
+    const { gruposDe } = await import("@/lib/chat-grupos.server");
+    const [pessoas, grupos] = await Promise.all([conversasDe(eu), gruposDe(eu)]);
+    const threads: ConversaNaLista[] = [...pessoas.threads, ...grupos];
+    return { threads };
+  });
 });
 
 async function conversasDe(eu: number) {

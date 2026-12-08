@@ -26,8 +26,17 @@ export type AnexoGravado = {
   url: string;
 };
 
-/* "mural" (14/10/2026): as fotos de um post do Mural. */
-const DONOS = ["tarefa", "comentario", "projeto", "mensagem", "mural"] as const;
+/* "mural" (14/10/2026): as fotos de um post do Mural. "grupo" e "msg_grupo"
+   (08/12/2026): a foto de um grupo do chat e os anexos das mensagens dele. */
+const DONOS = [
+  "tarefa",
+  "comentario",
+  "projeto",
+  "mensagem",
+  "mural",
+  "grupo",
+  "msg_grupo",
+] as const;
 type Dono = (typeof DONOS)[number];
 
 /**
@@ -94,6 +103,14 @@ export const enviarAnexo = createServerFn({ method: "POST" })
         const { podeVerDonoDeAnexo } = await import("@/lib/permissoes.server");
         if (!(await podeVerDonoDeAnexo(eu, dados.donoTipo, dados.donoId))) {
           throw new Error("Você não tem acesso a onde este arquivo seria anexado.");
+        }
+        /* A foto do grupo do chat (08/12/2026) é do administrador: o membro vê,
+           mas não troca. */
+        if (dados.donoTipo === "grupo") {
+          const { permissaoNoAnexoDoGrupo } = await import("@/lib/chat-grupos.server");
+          if (!(await permissaoNoAnexoDoGrupo(eu, "grupo", dados.donoId)).remover) {
+            throw new Error("Só o administrador troca a foto do grupo.");
+          }
         }
         /* No mural, só o autor põe foto no próprio post, e no máximo quatro. */
         if (dados.donoTipo === "mural") {
@@ -188,6 +205,11 @@ export const enviarAnexo = createServerFn({ method: "POST" })
           const { anexoDeMensagemMudou } = await import("@/lib/sinal-das-conversas.server");
           await anexoDeMensagemMudou(dados.donoId);
         }
+        // No grupo, em todos os membros.
+        if (dados.donoTipo === "msg_grupo") {
+          const { anexoDeMensagemDoGrupoMudou } = await import("@/lib/sinal-das-conversas.server");
+          await anexoDeMensagemDoGrupoMudou(dados.donoId);
+        }
 
         return {
           id,
@@ -266,6 +288,10 @@ export const removerAnexo = createServerFn({ method: "POST" })
       if (linha.dono_tipo === "mensagem") {
         const { anexoDeMensagemMudou } = await import("@/lib/sinal-das-conversas.server");
         await anexoDeMensagemMudou(linha.dono_id);
+      }
+      if (linha.dono_tipo === "msg_grupo") {
+        const { anexoDeMensagemDoGrupoMudou } = await import("@/lib/sinal-das-conversas.server");
+        await anexoDeMensagemDoGrupoMudou(linha.dono_id);
       }
 
       const { apagarDoBlob } = await import("@/integrations/blob.server");

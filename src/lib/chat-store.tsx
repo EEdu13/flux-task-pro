@@ -21,11 +21,21 @@ import {
 } from "@/lib/chat.functions";
 import {
   acrescentarAntigas,
+  comEdicoes,
   comMinhaReacao,
+  edicoesPendentes,
+  ehGrupo,
+  idDoGrupo,
   juntarJanela,
+  textoDoEvento,
+  type AnexoNoChat,
   type CitadaNoChat,
+  type EventoDoGrupo,
+  type GrupoNaLista,
+  type LeituraNoGrupo,
   type MensagemDoChat,
 } from "@/lib/conversa-do-chat";
+import { primeiroNome } from "@/integrations/iam/types";
 import { paraEstado, type EstadoDoChat, type SituacaoNoChat } from "@/lib/estado-do-chat";
 import { statusVigente, type StatusPersonalizado } from "@/lib/status-personalizado";
 import { tocarMensagemNova } from "@/lib/sons";
@@ -41,13 +51,20 @@ const VOLTOU_SE_ATIVO_HA_S = 60;
 const CHAVE_AUSENTE_AUTOMATICO = "fluxo.chat.ausente-automatico";
 
 export interface ChatThread {
+  /** A pessoa (id) ou o grupo (`g:<id>`, 08/12/2026) — ver `ehGrupo`. */
   peer: string;
   body: string | null;
   att_type: string | null;
   created_at: string;
   from_user_id: string;
   unread: number;
+  /** Só no grupo: a última linha é um evento ("Ana adicionou Bruno"). */
+  evento?: EventoDoGrupo | null;
+  grupo?: GrupoNaLista;
 }
+
+/** Um arquivo escolhido no campo, antes de subir. `dataUrl` é `data:` ou `blob:`. */
+export type AnexoPendente = { name: string; type: string; dataUrl: string };
 
 /**
  * A pessoa está olhando para o app agora?
@@ -108,12 +125,37 @@ interface ChatCtx {
   closeChat: (userId: string) => void;
   minimizeChat: (userId: string) => void;
   sendMessage: (
+    /** A pessoa ou o grupo (`g:<id>`). */
     toUserId: string,
     body: string,
-    att?: { name: string; type: string; dataUrl: string },
+    /** Os arquivos da mensagem — até `MAX_ANEXOS_POR_MENSAGEM` (08/12/2026). */
+    anexos?: readonly AnexoPendente[],
     /** A mensagem que esta responde, se for uma resposta (30/11/2026). */
     resposta?: MensagemDaConversa,
   ) => Promise<void>;
+  /**
+   * A mensagem MINHA que cada conversa está editando agora (08/12/2026) — a
+   * faixa "Editando mensagem" em cima do campo. Mesmo molde de `respondendoA`:
+   * quem começa é o lápis do balão, na lista; quem termina é o campo.
+   */
+  editandoA: Record<string, MensagemDaConversa | undefined>;
+  editarA: (peerId: string, mensagem: MensagemDaConversa | null) => void;
+  /** Grava o texto novo. Aparece na hora; se a ida falhar, volta e a promessa rejeita. */
+  editarMensagem: (peerId: string, mensagemId: string, corpo: string) => Promise<void>;
+  /** As minhas edições a caminho do servidor (mensagem → texto novo). */
+  edicoes: Readonly<Record<string, string>>;
+  /** Tira da lista de edições as que a conversa já trouxe do servidor. */
+  confirmarEdicoes: (conversa: readonly MensagemDaConversa[]) => void;
+  /** O grupo de uma conversa `g:<id>`, como veio na lista de conversas. */
+  grupoDe: (peerId: string) => GrupoNaLista | undefined;
+  /** Relê a lista de conversas já (um grupo foi criado, editado, deixado). */
+  recarregarConversas: () => void;
+  /**
+   * Os grupos em que não estou mais (saí, fui tirado ou ele foi apagado), pelo
+   * que a conversa aberta respondeu. É o que troca o campo de escrever pelo aviso.
+   */
+  removidos: Readonly<Record<string, "saiu" | "apagado">>;
+  marcarRemovido: (peerId: string, motivo: "saiu" | "apagado" | null) => void;
   /**
    * A mensagem que cada conversa está respondendo agora — a faixa "Respondendo a
    * Fulano" em cima do campo. Mora aqui, e não no campo, porque quem começa a
@@ -185,6 +227,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [respondendoA, setRespondendoA] = useState<Record<string, MensagemDaConversa | undefined>>(
     {},
   );
+  const [editandoA, setEditandoA] = useState<Record<string, MensagemDaConversa | undefined>>({});
+  const [edicoes, setEdicoes] = useState<Readonly<Record<string, string>>>({});
+  const [removidos, setRemovidos] = useState<Readonly<Record<string, "saiu" | "apagado">>>({});
   const meId = currentUser?.id;
 
   /* `null` = ainda não sabemos quantas eram; a primeira consulta semeia.
@@ -341,6 +386,20 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         if (porPessoaAntes && meuEstadoRef.current !== "ocupado") {
           const comNovas = lista.filter((t) => (t.unread || 0) > (porPessoaAntes.get(t.peer) ?? 0));
           for (const t of comNovas.slice(0, 3)) {
+            if (t.grupo) {
+              /* Grupo (08/12/2026): o título é o grupo; o corpo diz quem falou —
+                 ou a linha do evento, que é como quem foi adicionado fica sabendo. */
+              const primeiro = (id: string) =>
+                primeiroNome(pessoasRef.current.find((u) => u.id === id)?.name ?? "Alguém");
+              const autor = t.from_user_id === meId ? "Você" : primeiro(t.from_user_id);
+              const texto = t.evento
+                ? textoDoEvento(t.evento, t.body, autor, (id) =>
+                    id === meId ? "você" : primeiro(id),
+                  )
+                : `${autor}: ${t.body || (t.att_type ? "📎 Anexo" : "")}`;
+              void avisarNoSistema({ titulo: t.grupo.nome, corpo: texto, tag: `chat-${t.peer}` });
+              continue;
+            }
             const nome = pessoasRef.current.find((u) => u.id === t.peer)?.name;
             void avisarNoSistema({
               titulo: nome ? `Mensagem de ${nomeCurto(nome)}` : "Nova mensagem",
@@ -480,23 +539,63 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const closeChat = useCallback((userId: string) => {
     setOpenWindows((w) => w.filter((u) => u !== userId));
     setMinimized((m) => m.filter((u) => u !== userId));
-    // Janela fechada: a resposta que estava sendo escrita não fica esperando.
-    setRespondendoA((r) => {
-      if (!r[userId]) return r;
-      const resto = { ...r };
-      delete resto[userId];
-      return resto;
-    });
+    // Janela fechada: a resposta (ou a edição) que estava sendo escrita não fica esperando.
+    setRespondendoA((r) => semChave(r, userId));
+    setEditandoA((r) => semChave(r, userId));
   }, []);
+  // Responder e editar não andam juntos: começar um desfaz o outro.
   const responderA = useCallback((peerId: string, mensagem: MensagemDaConversa | null) => {
-    setRespondendoA((r) => {
-      if (!mensagem) {
-        if (!r[peerId]) return r;
-        const resto = { ...r };
-        delete resto[peerId];
+    setRespondendoA((r) => (mensagem ? { ...r, [peerId]: mensagem } : semChave(r, peerId)));
+    if (mensagem) setEditandoA((r) => semChave(r, peerId));
+  }, []);
+  const editarA = useCallback((peerId: string, mensagem: MensagemDaConversa | null) => {
+    setEditandoA((r) => (mensagem ? { ...r, [peerId]: mensagem } : semChave(r, peerId)));
+    if (mensagem) setRespondendoA((r) => semChave(r, peerId));
+  }, []);
+
+  const editarMensagem = useCallback(async (peerId: string, mensagemId: string, corpo: string) => {
+    // O texto novo aparece já; sai quando a conversa trouxer o mesmo do servidor.
+    setEdicoes((e) => ({ ...e, [mensagemId]: corpo }));
+    const soltar = () =>
+      setEdicoes((e) => {
+        if (!(mensagemId in e)) return e;
+        const resto = { ...e };
+        delete resto[mensagemId];
         return resto;
+      });
+    try {
+      if (ehGrupo(peerId)) {
+        const { editarMensagemDoGrupo } = await import("@/lib/chat-grupos.functions");
+        await editarMensagemDoGrupo({ data: { mensagemId, corpo } });
+      } else {
+        const { editarMensagem: editar } = await import("@/lib/chat.functions");
+        await editar({ data: { mensagemId, corpo } });
       }
-      return { ...r, [peerId]: mensagem };
+      // Rede de segurança: a edição não fica por cima para sempre se a conversa não a confirmar.
+      window.setTimeout(soltar, 15_000);
+      setPulse((p) => p + 1);
+    } catch (e) {
+      soltar();
+      throw e;
+    }
+  }, []);
+
+  const confirmarEdicoes = useCallback((conversa: readonly MensagemDaConversa[]) => {
+    setEdicoes((e) => edicoesPendentes(conversa, e));
+  }, []);
+
+  const grupoDe = useCallback(
+    (peerId: string) => threads.find((t) => t.peer === peerId)?.grupo,
+    [threads],
+  );
+  const recarregarConversas = useCallback(() => setPulse((p) => p + 1), []);
+  const marcarRemovido = useCallback((peerId: string, motivo: "saiu" | "apagado" | null) => {
+    setRemovidos((r) => {
+      if ((r[peerId] ?? null) === motivo) return r;
+      if (motivo) return { ...r, [peerId]: motivo };
+      const resto = { ...r };
+      delete resto[peerId];
+      return resto;
     });
   }, []);
   const minimizeChat = useCallback((userId: string) => {
@@ -507,10 +606,19 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     async (
       toUserId: string,
       body: string,
-      att?: { name: string; type: string; dataUrl: string },
+      arquivos: readonly AnexoPendente[] = [],
       resposta?: MensagemDaConversa,
     ) => {
       if (!meId) return;
+      const grupo = ehGrupo(toUserId);
+      /* O balão a caminho já mostra os arquivos, com o próprio conteúdo local. */
+      const anexosLocais: AnexoNoChat[] = arquivos.map((a, i) => ({
+        id: `local-${i}`,
+        name: a.name,
+        type: a.type,
+        url: a.dataUrl,
+      }));
+      const att = arquivos[0];
 
       // A citação já aparece no balão que está a caminho, com o trecho que se tem.
       const citada: CitadaNoChat | null = resposta
@@ -541,6 +649,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             att_name: att?.name ?? null,
             att_type: att?.type ?? null,
             att_data: att?.dataUrl ?? null,
+            anexos: anexosLocais,
             created_at: new Date().toISOString(),
             read_at: null,
             resposta_de: resposta?.id ?? null,
@@ -556,35 +665,53 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         /* Duas idas, nesta ordem, e a ordem é obrigatória.
            O anexo aponta para a mensagem — `gestor.anexos.dono_id` — então a
            mensagem precisa existir antes. Por isso `chatSend` devolve o id: é
-           ele que o envio do arquivo usa como dono. */
-        const r = await chatSend({
-          data: { toUserId, body, comAnexo: !!att, respostaDe: resposta?.id },
-        });
-        marcar({ idNoServidor: r.message.id });
-
-        if (att?.dataUrl.startsWith("blob:")) {
-          /* Recado de voz e gravação de tela (19/10/2026): o arquivo está na
-             memória do navegador e sobe em pedaços — o vídeo passa dos 5 MB
-             do envio de uma vez só. Ver `subirArquivoEmPedacos`. */
-          const { subirArquivoEmPedacos } = await import("@/lib/anexo-upload");
-          const arquivo = await (await fetch(att.dataUrl)).blob();
-          await subirArquivoEmPedacos("mensagem", r.message.id, arquivo, att.name, att.type);
-          // Já está no servidor: a cópia na memória (até 25 MB) pode sair.
-          const local = att.dataUrl;
-          window.setTimeout(() => URL.revokeObjectURL(local), 120_000);
-        } else if (att) {
-          const { enviarAnexo } = await import("@/lib/anexo.functions");
-          await enviarAnexo({
-            data: {
-              donoTipo: "mensagem",
-              donoId: r.message.id,
-              nome: att.name,
-              tipoMime: att.type,
-              // O seletor de arquivo entrega data URL; o servidor tira o
-              // cabeçalho e guarda os bytes no Blob.
-              conteudo: att.dataUrl,
-            },
+           ele que o envio do arquivo usa como dono. No grupo (08/12/2026), o
+           mesmo com `grupoEnviar` e o dono `msg_grupo`. */
+        const comAnexo = arquivos.length > 0;
+        let idNoServidor: string;
+        if (grupo) {
+          const { grupoEnviar } = await import("@/lib/chat-grupos.functions");
+          const r = await grupoEnviar({
+            data: { grupoId: idDoGrupo(toUserId), body, comAnexo, respostaDe: resposta?.id },
           });
+          idNoServidor = r.message.id;
+        } else {
+          const r = await chatSend({
+            data: { toUserId, body, comAnexo, respostaDe: resposta?.id },
+          });
+          idNoServidor = r.message.id;
+        }
+        marcar({ idNoServidor });
+
+        /* Vários arquivos (08/12/2026): um depois do outro, todos com o mesmo
+           dono — a mensagem. A mensagem só deixa de estar "a caminho" quando o
+           último subiu; antes disso a versão do servidor chegaria sem eles. */
+        const donoTipo = grupo ? "msg_grupo" : "mensagem";
+        for (const a of arquivos) {
+          if (a.dataUrl.startsWith("blob:")) {
+            /* Recado de voz e gravação de tela (19/10/2026): o arquivo está na
+               memória do navegador e sobe em pedaços — o vídeo passa dos 5 MB
+               do envio de uma vez só. Ver `subirArquivoEmPedacos`. */
+            const { subirArquivoEmPedacos } = await import("@/lib/anexo-upload");
+            const arquivo = await (await fetch(a.dataUrl)).blob();
+            await subirArquivoEmPedacos(donoTipo, idNoServidor, arquivo, a.name, a.type);
+            // Já está no servidor: a cópia na memória (até 25 MB) pode sair.
+            const local = a.dataUrl;
+            window.setTimeout(() => URL.revokeObjectURL(local), 120_000);
+          } else {
+            const { enviarAnexo } = await import("@/lib/anexo.functions");
+            await enviarAnexo({
+              data: {
+                donoTipo,
+                donoId: idNoServidor,
+                nome: a.name,
+                tipoMime: a.type,
+                // O seletor de arquivo entrega data URL; o servidor tira o
+                // cabeçalho e guarda os bytes no Blob.
+                conteudo: a.dataUrl,
+              },
+            });
+          }
         }
         marcar({ concluido: true });
       } catch (e) {
@@ -610,9 +737,12 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const markRead = useCallback(
     (peerId: string) => {
       if (!meId) return;
-      void chatMarkRead({ data: { peerId } })
-        .then(() => setPulse((p) => p + 1))
-        .catch(() => {});
+      const marcar = ehGrupo(peerId)
+        ? import("@/lib/chat-grupos.functions").then((m) =>
+            m.grupoMarcarLida({ data: { grupoId: idDoGrupo(peerId) } }),
+          )
+        : chatMarkRead({ data: { peerId } });
+      void marcar.then(() => setPulse((p) => p + 1)).catch(() => {});
     },
     [meId],
   );
@@ -646,6 +776,15 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     sendMessage,
     respondendoA,
     responderA,
+    editandoA,
+    editarA,
+    editarMensagem,
+    edicoes,
+    confirmarEdicoes,
+    grupoDe,
+    recarregarConversas,
+    removidos,
+    marcarRemovido,
     markRead,
     pulse,
     enviando,
@@ -653,6 +792,17 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   };
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+}
+
+/** O mesmo objeto sem a chave — ou o próprio, se ela não estava lá (não redesenha à toa). */
+function semChave<T>(
+  r: Record<string, T | undefined>,
+  chave: string,
+): Record<string, T | undefined> {
+  if (!r[chave]) return r;
+  const resto = { ...r };
+  delete resto[chave];
+  return resto;
 }
 
 export function useChat() {
@@ -683,14 +833,25 @@ export type Conversa = MensagemDaConversa[] & {
   carregarAte: (iso: string) => Promise<boolean>;
   /** Reage a uma mensagem desta conversa (`null` tira a minha); aparece na hora. */
   reagir: (mensagemId: string, emoji: string | null) => void;
+  /** Só no grupo: quem está escrevendo agora, fora eu. */
+  quemDigita: string[];
+  /** Só no grupo: até onde cada membro leu — o ✓✓ (ver `vistoNoGrupo`). */
+  leituras: LeituraNoGrupo[];
+  /** Só no grupo: saí (ou fui tirado), ou o grupo foi apagado. Não chegam mais mensagens. */
+  removido: "saiu" | "apagado" | null;
 };
 
 export type MensagemDaConversa = MensagemDoChat;
 
 export function useConversation(peerId: string | null): Conversa {
   const { currentUser } = useFluxo();
-  const { pulse, enviando, descartarEnvios } = useChat();
+  const { pulse, enviando, descartarEnvios, edicoes, confirmarEdicoes, marcarRemovido } = useChat();
   const [digitando, setDigitando] = useState(false);
+  /* Só no grupo (08/12/2026). O "digitando" do grupo é uma lista de pessoas; o
+     da conversa a dois continua o booleano `digitando`. */
+  const [quemDigita, setQuemDigita] = useState<string[]>([]);
+  const [leituras, setLeituras] = useState<LeituraNoGrupo[]>([]);
+  const [removido, setRemovido] = useState<"saiu" | "apagado" | null>(null);
   const [messages, setMessages] = useState<readonly MensagemDaConversa[]>([]);
   const [inicioAlcancado, setInicioAlcancado] = useState(false);
   const [carregandoAntigas, setCarregandoAntigas] = useState(false);
@@ -726,9 +887,11 @@ export function useConversation(peerId: string | null): Conversa {
     if (!peerId || !meId) {
       aplicar([]);
       setDigitando(false);
+      setQuemDigita([]);
       return;
     }
     let cancelled = false;
+    const grupo = ehGrupo(peerId);
     /* O número da conversa que esta tela já tem (03/11/2026). Devolvido ao
        servidor, ele responde só "nada novo" enquanto ninguém gravar nela —
        sem ir ao banco. Ver `sinal-das-conversas.server`. A leitura forçada
@@ -741,20 +904,45 @@ export function useConversation(peerId: string | null): Conversa {
          hora (ver `aoVoltar`). */
       if (!forcar && document.hidden) return;
       try {
-        const { chatConversation } = await import("@/lib/chat.functions");
-        const res = await chatConversation({
-          data: { peerId, versao: forcar ? undefined : versao },
-        });
+        /* A mesma pergunta, para a pessoa ou para o grupo (08/12/2026) — o
+           grupo responde também quem está escrevendo, até onde cada um leu e se
+           eu ainda estou nele. */
+        const res = grupo
+          ? await (
+              await import("@/lib/chat-grupos.functions")
+            ).grupoConversa({
+              data: { grupoId: idDoGrupo(peerId), versao: forcar ? undefined : versao },
+            })
+          : await (
+              await import("@/lib/chat.functions")
+            ).chatConversation({
+              data: { peerId, versao: forcar ? undefined : versao },
+            });
         if (cancelled) return;
         versao = res.versao;
+        if ("removido" in res && res.removido) {
+          setRemovido(res.removido);
+          aplicar([]);
+          definirInicio(true);
+          setQuemDigita([]);
+          return;
+        }
         if (res.messages) {
           /* Janela cheia = há mais acima, e o que já foi carregado ao subir
              continua valendo. Janela que não veio cheia é a conversa inteira. */
           const cheia = res.temMais === true;
           aplicar(juntarJanela(conhecidasRef.current, res.messages, cheia));
           if (!cheia) definirInicio(true);
+          setRemovido(null);
         }
-        setDigitando(res.peerDigitando === true);
+        if ("digitando" in res) {
+          setQuemDigita((antes) =>
+            antes.join(",") === res.digitando.join(",") ? antes : res.digitando,
+          );
+          if (res.leituras) setLeituras(res.leituras);
+        } else {
+          setDigitando(res.peerDigitando === true);
+        }
       } catch {
         /* ignore */
       }
@@ -763,6 +951,9 @@ export function useConversation(peerId: string | null): Conversa {
       aplicar([]);
       definirInicio(false);
       setDigitando(false);
+      setQuemDigita([]);
+      setLeituras([]);
+      setRemovido(null);
       setPalpites({});
       seenPeer.current = peerId;
     }
@@ -791,10 +982,17 @@ export function useConversation(peerId: string | null): Conversa {
       buscandoRef.current = true;
       setCarregandoAntigas(true);
       try {
-        const { chatMensagensAntigas } = await import("@/lib/chat.functions");
-        const r = await chatMensagensAntigas({
-          data: { peerId: peer, antesDe: primeira.created_at, ate },
-        });
+        const r = ehGrupo(peer)
+          ? await (
+              await import("@/lib/chat-grupos.functions")
+            ).grupoAntigas({
+              data: { grupoId: idDoGrupo(peer), antesDe: primeira.created_at, ate },
+            })
+          : await (
+              await import("@/lib/chat.functions")
+            ).chatMensagensAntigas({
+              data: { peerId: peer, antesDe: primeira.created_at, ate },
+            });
         // Trocou de conversa enquanto a resposta vinha: ela não é desta tela.
         if (peerRef.current !== peer) return false;
         aplicar(acrescentarAntigas(conhecidasRef.current, r.messages));
@@ -847,10 +1045,16 @@ export function useConversation(peerId: string | null): Conversa {
           delete resto[mensagemId];
           return resto;
         });
+      const noGrupo = ehGrupo(peerRef.current);
       void (async () => {
         try {
-          const { reagirNaMensagem } = await import("@/lib/chat.functions");
-          await reagirNaMensagem({ data: { mensagemId, emoji } });
+          if (noGrupo) {
+            const { reagirNoGrupo } = await import("@/lib/chat-grupos.functions");
+            await reagirNoGrupo({ data: { mensagemId, emoji } });
+          } else {
+            const { reagirNaMensagem } = await import("@/lib/chat.functions");
+            await reagirNaMensagem({ data: { mensagemId, emoji } });
+          }
           // Relê já, em vez de esperar a próxima sondagem.
           setRecarregar((n) => n + 1);
           // Rede de segurança: o palpite não fica para sempre se a conversa não o confirmar.
@@ -893,6 +1097,17 @@ export function useConversation(peerId: string | null): Conversa {
     descartarEnvios(new Set(messages.map((m) => m.id)));
   }, [messages, enviando.length, descartarEnvios]);
 
+  // Saí do grupo (ou ele foi apagado): o campo de escrever, que mora fora daqui, precisa saber.
+  useEffect(() => {
+    if (peerId && ehGrupo(peerId)) marcarRemovido(peerId, removido);
+  }, [peerId, removido, marcarRemovido]);
+
+  // O servidor já mostra o texto que eu editei: a edição otimista não precisa mais valer.
+  useEffect(() => {
+    if (Object.keys(edicoes).length === 0) return;
+    confirmarEdicoes(messages);
+  }, [messages, edicoes, confirmarEdicoes]);
+
   return useMemo(() => {
     /* Servidor + pendentes desta conversa, sem repetir.
        Uma pendente com anexo ainda subindo esconde a versão do servidor da mesma
@@ -908,8 +1123,10 @@ export function useConversation(peerId: string | null): Conversa {
       meId && m.id in palpites
         ? { ...m, reacoes: comMinhaReacao(m.reacoes ?? [], meId, palpites[m.id] ?? null) }
         : m;
+    // E o texto que eu acabei de editar, também por cima (08/12/2026).
+    const editadas = comEdicoes(messages, edicoes, new Date().toISOString());
     const lista = [
-      ...messages.filter((m) => !escondidas.has(m.id)).map(comPalpite),
+      ...editadas.filter((m) => !escondidas.has(m.id)).map(comPalpite),
       ...minhas
         .filter((e) => !(e.concluido && e.idNoServidor && noServidor.has(e.idNoServidor)))
         .map((e) => e.mensagem),
@@ -920,6 +1137,9 @@ export function useConversation(peerId: string | null): Conversa {
     lista.carregarAntigas = carregarAntigas;
     lista.carregarAte = carregarAte;
     lista.reagir = reagir;
+    lista.quemDigita = quemDigita;
+    lista.leituras = leituras;
+    lista.removido = removido;
     return lista;
   }, [
     messages,
@@ -927,11 +1147,15 @@ export function useConversation(peerId: string | null): Conversa {
     enviando,
     peerId,
     palpites,
+    edicoes,
     meId,
     inicioAlcancado,
     carregandoAntigas,
     carregarAntigas,
     carregarAte,
     reagir,
+    quemDigita,
+    leituras,
+    removido,
   ]);
 }

@@ -1,28 +1,48 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Check,
   CheckCheck,
   ChevronDown,
   Clock3,
+  FileText,
   Loader2,
+  Mic,
   Paperclip,
   Send,
   Smile,
+  Video,
   X,
 } from "lucide-react";
 import { ESTADOS, INFO_DO_ESTADO, type SituacaoNoChat } from "@/lib/estado-do-chat";
 import { toast } from "sonner";
 import type { User } from "@/lib/fluxo-types";
 import { filesToAttachments, isImage, openAttachment } from "@/lib/attachments";
-import { pessoaOlhando, useChat, useConversation, type MensagemDaConversa } from "@/lib/chat-store";
+import {
+  pessoaOlhando,
+  useChat,
+  useConversation,
+  type AnexoPendente,
+  type MensagemDaConversa,
+} from "@/lib/chat-store";
 import { useFluxo } from "@/lib/fluxo-store";
 import { UserAvatar } from "@/components/user-avatar";
 import { lerAviso } from "@/lib/avisos-no-chat";
-import type { CitadaNoChat } from "@/lib/conversa-do-chat";
+import {
+  MAX_ANEXOS_POR_MENSAGEM,
+  anexosDaMensagem,
+  ehGrupo,
+  idDoGrupo,
+  juntarNomes,
+  textoDoEvento,
+  vistoNoGrupo,
+  type AnexoNoChat,
+  type CitadaNoChat,
+} from "@/lib/conversa-do-chat";
 import {
   AcoesDoBalao,
   CitacaoDaMensagem,
+  FaixaDeEdicao,
   FaixaDeResposta,
   PilulaDeReacoes,
 } from "@/components/chat-mensagem-extras";
@@ -625,13 +645,16 @@ function agruparPorDia(mensagens: readonly MensagemDaConversa[]): DiaDaConversa[
   return dias;
 }
 
-/** Lista de mensagens de uma conversa. */
+/** Lista de mensagens de uma conversa — com uma pessoa ou com um grupo (`g:<id>`). */
 export function MessageList({ peerId, compact = false }: { peerId: string; compact?: boolean }) {
-  const { currentUser } = useFluxo();
-  const { markRead, registrarNaTela, responderA } = useChat();
+  const { currentUser, users } = useFluxo();
+  const { markRead, registrarNaTela, responderA, editarA } = useChat();
   const messages = useConversation(peerId);
   const { temMaisAntigas, carregandoAntigas, carregarAntigas, carregarAte, reagir } = messages;
+  const grupo = ehGrupo(peerId);
   const listaRef = useRef<HTMLDivElement>(null);
+  const primeiroNomeDe = (id: string) =>
+    primeiroNome(users.find((u) => u.id === id)?.name ?? "Alguém");
 
   // Também quando o balão de "digitando" aparece: ele nasce no fim da lista e,
   // numa conversa já rolada até embaixo, surgiria fora de vista.
@@ -644,10 +667,11 @@ export function MessageList({ peerId, compact = false }: { peerId: string; compa
      chegam ao subir aumentam a quantidade, e isso puxava a pessoa de volta
      para o fim no meio da leitura. */
   const ultimaId = messages[messages.length - 1]?.id;
+  const alguemDigitando = messages.peerDigitando || messages.quemDigita.length > 0;
   useEffect(() => {
     const el = listaRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [ultimaId, messages.peerDigitando]);
+  }, [ultimaId, alguemDigitando]);
 
   /* Entrou mensagem ANTES das que a pessoa está vendo (as antigas, ao subir):
      a lista cresce por cima e o que ela lia desceria junto. Corrige-se aqui,
@@ -726,13 +750,24 @@ export function MessageList({ peerId, compact = false }: { peerId: string; compa
      O id, e não um booleano, porque é ele que dispara a marcação de novo quando
      chega outra mensagem — um booleano que já era `true` não mudaria, e a nova
      ficaria sem marcar. */
+  /* No grupo (08/12/2026) não há `read_at` por mensagem: o que conta é até onde
+     EU li (`leituras`). A última não é minha e veio depois disso = há o que
+     marcar. A minha última já basta: mandar mensagem marca como lido até ela. */
+  const minhaLeitura = grupo
+    ? (messages.leituras.find((l) => l.userId === currentUser.id)?.lidaAte ?? null)
+    : null;
   const ultimaNaoLida = useMemo(() => {
+    if (grupo) {
+      const m = messages[messages.length - 1];
+      if (!m || m.enviando || m.from_user_id === currentUser.id) return null;
+      return !minhaLeitura || m.created_at > minhaLeitura ? m.id : null;
+    }
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i]!;
       if (m.from_user_id === peerId && !m.read_at) return m.id;
     }
     return null;
-  }, [messages, peerId]);
+  }, [messages, peerId, grupo, minhaLeitura, currentUser.id]);
 
   /* Conversa na tela + pessoa olhando = lida.
 
@@ -787,7 +822,11 @@ export function MessageList({ peerId, compact = false }: { peerId: string; compa
       )}
       {messages.length === 0 && (
         <div className="m-auto text-center text-xs text-muted-foreground">
-          Nenhuma mensagem ainda. Diga oi 👋
+          {messages.removido === "apagado"
+            ? "Este grupo foi apagado."
+            : messages.removido === "saiu"
+              ? "Você não faz mais parte deste grupo."
+              : "Nenhuma mensagem ainda. Diga oi 👋"}
         </div>
       )}
       {/* Um bloco por dia, e não um separador solto entre mensagens: o
@@ -798,21 +837,70 @@ export function MessageList({ peerId, compact = false }: { peerId: string; compa
       {dias.map((d) => (
         <section key={d.chave} className="flex flex-col gap-1.5">
           <SeparadorDeDia rotulo={rotuloDoDia(d.dia, agora)} />
-          {d.mensagens.map((m) => (
-            <Balao
-              key={m.id}
-              m={m}
-              mine={m.from_user_id === currentUser.id}
-              meuId={currentUser.id}
-              brilhando={brilho === m.id}
-              aoResponder={() => responderA(peerId, m)}
-              aoReagir={(emoji) => reagir(m.id, emoji)}
-              aoIrParaCitada={(c) => void irParaCitada(c)}
-            />
-          ))}
+          {d.mensagens.map((m, j) => {
+            const mine = m.from_user_id === currentUser.id;
+            if (m.evento) return <LinhaDeEvento key={m.id} m={m} mine={mine} />;
+            const anterior = d.mensagens[j - 1];
+            /* No grupo, o nome de quem falou vai em cima do balão — na primeira
+               de uma sequência dele; as seguintes já se entendem. */
+            const autor =
+              grupo &&
+              !mine &&
+              (!anterior ||
+                anterior.from_user_id !== m.from_user_id ||
+                !!anterior.evento ||
+                !!lerAviso(anterior.body))
+                ? primeiroNomeDe(m.from_user_id)
+                : null;
+            // Editar: só a minha, já no servidor, e que não seja aviso (08/12/2026).
+            const editavel = mine && !m.enviando && !lerAviso(m.body);
+            return (
+              <Balao
+                key={m.id}
+                m={m}
+                mine={mine}
+                meuId={currentUser.id}
+                autor={autor}
+                visto={grupo && mine ? vistoNoGrupo(messages.leituras, m) : null}
+                nomeDe={primeiroNomeDe}
+                brilhando={brilho === m.id}
+                aoResponder={() => responderA(peerId, m)}
+                aoReagir={(emoji) => reagir(m.id, emoji)}
+                aoEditar={editavel ? () => editarA(peerId, m) : undefined}
+                aoIrParaCitada={(c) => void irParaCitada(c)}
+              />
+            );
+          })}
         </section>
       ))}
       {messages.peerDigitando && <BalaoDigitando />}
+      {messages.quemDigita.length > 0 && (
+        <BalaoDigitando
+          quem={juntarNomes(messages.quemDigita.map(primeiroNomeDe))}
+          varios={messages.quemDigita.length > 1}
+        />
+      )}
+    </div>
+  );
+}
+
+/**
+ * A linha do sistema no meio da conversa do grupo (08/12/2026): "Ana adicionou
+ * Bruno", "Você mudou o nome do grupo". Sem balão, como os avisos.
+ */
+function LinhaDeEvento({ m, mine }: { m: MensagemDaConversa; mine: boolean }) {
+  const { users, currentUser } = useFluxo();
+  const nome = (id: string) =>
+    id === currentUser.id ? "você" : primeiroNome(users.find((u) => u.id === id)?.name ?? "alguém");
+  const autor = mine
+    ? "Você"
+    : primeiroNome(users.find((u) => u.id === m.from_user_id)?.name ?? "Alguém");
+  return (
+    <div data-msg-id={m.id} className="flex justify-center py-0.5">
+      <span className="max-w-[90%] rounded-full border border-border bg-card px-3 py-1 text-center text-[11px] text-muted-foreground shadow-sm">
+        {textoDoEvento(m.evento!, m.body, autor, nome)}
+        <span className="ml-1.5 text-[9px] opacity-70">{fmtTime(m.created_at)}</span>
+      </span>
     </div>
   );
 }
@@ -872,31 +960,44 @@ function Balao({
   m,
   mine,
   meuId,
+  autor,
+  visto,
+  nomeDe,
   brilhando,
   aoResponder,
   aoReagir,
+  aoEditar,
   aoIrParaCitada,
 }: {
   m: MensagemDaConversa;
   mine: boolean;
   meuId: string;
+  /** No grupo: o primeiro nome de quem mandou, em cima do balão (só na primeira de uma sequência). */
+  autor: string | null;
+  /** No grupo, nas minhas: quem já viu (ver `vistoNoGrupo`). Fora do grupo, `null`. */
+  visto: { lidos: string[]; total: number } | null;
+  nomeDe: (userId: string) => string;
   /** Acabou de ser achada pela citação de uma resposta: brilha por uns segundos. */
   brilhando: boolean;
   aoResponder: () => void;
   aoReagir: (emoji: string | null) => void;
+  /** Só nas minhas editáveis (08/12/2026). */
+  aoEditar?: () => void;
   aoIrParaCitada: (c: CitadaNoChat) => void;
 }) {
   if (lerAviso(m.body)) return <LinhaDeAviso m={m} mine={mine} />;
-  const hasImg = m.att_data && m.att_type && isImage(m.att_type);
-  /* Recado de voz e gravação de tela (19/10/2026) tocam no próprio balão. */
-  const midia = m.att_data && (ehAudio(m.att_type) || ehVideo(m.att_type));
   const reacoes = m.reacoes ?? [];
   const minha = reacoes.find((r) => r.userId === meuId)?.emoji ?? null;
   return (
     <div
       data-msg-id={m.id}
-      className={`flex ${mine ? "justify-end" : "justify-start"} ${reacoes.length > 0 ? "mb-2.5" : ""}`}
+      className={`flex flex-col ${mine ? "items-end" : "items-start"} ${reacoes.length > 0 ? "mb-2.5" : ""}`}
     >
+      {autor && (
+        <span className="mb-0.5 ml-2 max-w-[78%] truncate text-[10px] font-semibold text-muted-foreground">
+          {autor}
+        </span>
+      )}
       <div
         className={`group/msg relative max-w-[78%] rounded-2xl px-3 py-2 text-sm shadow-sm ${
           mine
@@ -911,49 +1012,29 @@ function Balao({
             aoClicar={() => aoIrParaCitada(m.citada!)}
           />
         )}
-        {hasImg && (
-          <button
-            type="button"
-            onClick={() => openAttachment({ dataUrl: m.att_data!, name: m.att_name || "imagem" })}
-            className="mb-1 block"
-          >
-            <img
-              src={m.att_data!}
-              alt={m.att_name || "imagem"}
-              className="max-h-52 rounded-lg object-cover"
-            />
-          </button>
-        )}
-        {midia && ehAudio(m.att_type) && (
-          <ReprodutorDeAudio
-            src={m.att_data!}
-            semente={m.att_name ?? m.id}
-            variante={mine ? "primario" : "padrao"}
-            className="mb-1"
-          />
-        )}
-        {midia && ehVideo(m.att_type) && (
-          <ReprodutorDeVideo src={m.att_data!} className="mb-1 min-w-[240px]" />
-        )}
-        {m.att_data && !hasImg && !midia && (
-          <button
-            type="button"
-            onClick={() => openAttachment({ dataUrl: m.att_data!, name: m.att_name || "arquivo" })}
-            className="mb-1 flex items-center gap-1.5 rounded-md bg-black/10 px-2 py-1 text-xs underline"
-          >
-            <Paperclip className="h-3 w-3" /> {m.att_name || "arquivo"}
-          </button>
-        )}
+        <AnexosDoBalao m={m} mine={mine} />
         {m.body && <div className="whitespace-pre-wrap break-words">{m.body}</div>}
         <div
           className={`mt-0.5 flex items-center justify-end gap-1 text-[9px] ${
             mine ? "text-primary-foreground/70" : "text-muted-foreground"
           }`}
         >
+          {m.editada_em && (
+            <span title={`Editada ${quandoLida(m.editada_em)}`} className="italic">
+              editada ·
+            </span>
+          )}
           {fmtTime(m.created_at)}
           {/* Só nas minhas: o visto responde "a pessoa leu o que EU mandei".
               Nas dela a pergunta não existe — se está na minha tela, eu li. */}
-          {mine && (m.enviando ? <Enviando /> : <Visto lidaEm={m.read_at} />)}
+          {mine &&
+            (m.enviando ? (
+              <Enviando />
+            ) : visto ? (
+              <VistoNoGrupo lidos={visto.lidos} total={visto.total} nomeDe={nomeDe} />
+            ) : (
+              <Visto lidaEm={m.read_at} />
+            ))}
         </div>
         {reacoes.length > 0 && (
           <span className={`absolute -bottom-2.5 ${mine ? "right-2" : "left-2"}`}>
@@ -962,10 +1043,85 @@ function Balao({
         )}
         {/* Só na que já chegou ao servidor: a que está a caminho ainda não tem id para responder ou reagir. */}
         {!m.enviando && (
-          <AcoesDoBalao mine={mine} minha={minha} aoResponder={aoResponder} aoReagir={aoReagir} />
+          <AcoesDoBalao
+            mine={mine}
+            minha={minha}
+            aoResponder={aoResponder}
+            aoReagir={aoReagir}
+            aoEditar={aoEditar}
+          />
         )}
       </div>
     </div>
+  );
+}
+
+/**
+ * Os arquivos da mensagem (08/12/2026: podem ser vários). Uma foto aparece
+ * grande, como sempre; duas ou mais viram uma grade de miniaturas (2 colunas
+ * até 4 fotos, 3 depois disso). Recado de voz e vídeo tocam no balão (19/10/2026);
+ * os outros arquivos são uma linha cada. Clicar abre a prévia.
+ */
+function AnexosDoBalao({ m, mine }: { m: MensagemDaConversa; mine: boolean }) {
+  const anexos = anexosDaMensagem(m);
+  if (anexos.length === 0) return null;
+  const imagens = anexos.filter((a) => isImage(a.type));
+  const audios = anexos.filter((a) => ehAudio(a.type));
+  const videos = anexos.filter((a) => ehVideo(a.type));
+  const outros = anexos.filter((a) => !isImage(a.type) && !ehAudio(a.type) && !ehVideo(a.type));
+  const abrir = (a: AnexoNoChat) => openAttachment({ dataUrl: a.url, name: a.name || "arquivo" });
+  return (
+    <>
+      {imagens.length === 1 && (
+        <button type="button" onClick={() => abrir(imagens[0]!)} className="mb-1 block">
+          <img
+            src={imagens[0]!.url}
+            alt={imagens[0]!.name || "imagem"}
+            className="max-h-52 rounded-lg object-cover"
+          />
+        </button>
+      )}
+      {imagens.length > 1 && (
+        <div
+          className={`mb-1 grid w-60 max-w-full gap-1 ${imagens.length <= 4 ? "grid-cols-2" : "grid-cols-3"}`}
+        >
+          {imagens.map((a) => (
+            <button
+              key={a.id}
+              type="button"
+              onClick={() => abrir(a)}
+              title={a.name}
+              className="block aspect-square overflow-hidden rounded-lg"
+            >
+              <img src={a.url} alt={a.name || "imagem"} className="h-full w-full object-cover" />
+            </button>
+          ))}
+        </div>
+      )}
+      {audios.map((a) => (
+        <ReprodutorDeAudio
+          key={a.id}
+          src={a.url}
+          semente={a.name || m.id}
+          variante={mine ? "primario" : "padrao"}
+          className="mb-1"
+        />
+      ))}
+      {videos.map((a) => (
+        <ReprodutorDeVideo key={a.id} src={a.url} className="mb-1 min-w-[240px]" />
+      ))}
+      {outros.map((a) => (
+        <button
+          key={a.id}
+          type="button"
+          onClick={() => abrir(a)}
+          className="mb-1 flex max-w-full items-center gap-1.5 rounded-md bg-black/10 px-2 py-1 text-left text-xs underline"
+        >
+          <Paperclip className="h-3 w-3 shrink-0" />
+          <span className="truncate">{a.name || "arquivo"}</span>
+        </button>
+      ))}
+    </>
   );
 }
 
@@ -1032,6 +1188,37 @@ function Visto({ lidaEm }: { lidaEm: string | null }) {
 }
 
 /**
+ * O visto no grupo (08/12/2026): ✓ até TODOS os outros membros lerem, ✓✓ quando
+ * todos leram. Quem já viu fica no título (passar o mouse).
+ */
+function VistoNoGrupo({
+  lidos,
+  total,
+  nomeDe,
+}: {
+  lidos: readonly string[];
+  total: number;
+  nomeDe: (userId: string) => string;
+}) {
+  const todos = total > 0 && lidos.length >= total;
+  const titulo = todos
+    ? "Visualizada por todos"
+    : lidos.length === 0
+      ? "Enviada — ninguém visualizou ainda"
+      : `Visualizada por ${lidos.length} de ${total}: ${juntarNomes(lidos.map(nomeDe))}`;
+  return (
+    <span title={titulo} className="inline-flex" style={todos ? { color: COR_LIDA } : undefined}>
+      {todos ? (
+        <CheckCheck className="h-3 w-3" aria-hidden="true" />
+      ) : (
+        <Check className="h-3 w-3" aria-hidden="true" />
+      )}
+      <span className="sr-only">{titulo}</span>
+    </span>
+  );
+}
+
+/**
  * Os três pontinhos.
  *
  * Desenhado como um balão de mensagem recebida — mesmo canto, mesma cor, mesma
@@ -1043,11 +1230,22 @@ function Visto({ lidaEm }: { lidaEm: string | null }) {
  * foco roubado; os pontos em si ficam escondidos da leitura, que é o texto do
  * `sr-only` que vale.
  */
-function BalaoDigitando() {
+function BalaoDigitando({ quem, varios = false }: { quem?: string; varios?: boolean }) {
+  /* No grupo (08/12/2026), o nome de quem escreve vai em cima — os pontinhos
+     sozinhos não diriam quem. */
+  const texto = quem ? `${quem} ${varios ? "estão" : "está"} digitando…` : "Digitando…";
   return (
-    <div className="flex justify-start" aria-live="polite">
+    <div className="flex flex-col items-start" aria-live="polite">
+      {quem && (
+        <span
+          className="mb-0.5 ml-2 max-w-[78%] truncate text-[10px] text-muted-foreground"
+          aria-hidden="true"
+        >
+          {texto}
+        </span>
+      )}
       <div className="flex items-center gap-1 rounded-2xl rounded-bl-sm bg-secondary px-3 py-2.5 shadow-sm">
-        <span className="sr-only">Digitando…</span>
+        <span className="sr-only">{texto}</span>
         {[0, 1, 2].map((i) => (
           <span
             key={i}
@@ -1064,9 +1262,30 @@ function BalaoDigitando() {
   );
 }
 
-/** Campo de escrever mensagem, com emoji e anexo de imagem/arquivo. */
+/** Um arquivo no campo, esperando o Enter. `chave` só identifica a miniatura. */
+type Pendente = AnexoPendente & { chave: string };
+
+let contadorDePendentes = 0;
+const comChave = (a: AnexoPendente): Pendente => ({
+  ...a,
+  chave: `p${(contadorDePendentes += 1)}`,
+});
+const semChaveDoPendente = ({ name, type, dataUrl }: Pendente): AnexoPendente => ({
+  name,
+  type,
+  dataUrl,
+});
+
+/**
+ * Campo de escrever mensagem, com emoji e anexos.
+ *
+ * (08/12/2026) Vários arquivos por mensagem (até `MAX_ANEXOS_POR_MENSAGEM`),
+ * editar uma mensagem minha (o lápis do balão põe o texto aqui, com a faixa
+ * "Editando mensagem") e o grupo — no grupo do qual saí, o campo vira o aviso.
+ */
 export function Composer({ peerId }: { peerId: string }) {
-  const { sendMessage, respondendoA, responderA } = useChat();
+  const { sendMessage, respondendoA, responderA, editandoA, editarA, editarMensagem, removidos } =
+    useChat();
   const { currentUser } = useFluxo();
   const [text, setText] = useState("");
   const textoRef = useRef(text);
@@ -1077,10 +1296,16 @@ export function Composer({ peerId }: { peerId: string }) {
   const resposta = respondendoA[peerId];
   const respostaRef = useRef(resposta);
   respostaRef.current = resposta;
+  /* A mensagem minha que esta conversa está editando (08/12/2026). O que estava
+     escrito no campo antes de começar a edição fica guardado e volta no fim. */
+  const edicao = editandoA[peerId];
+  const edicaoRef = useRef(edicao);
+  edicaoRef.current = edicao;
+  const rascunhoRef = useRef<string | null>(null);
   const [emojiOpen, setEmojiOpen] = useState(false);
-  const [pending, setPending] = useState<{ name: string; type: string; dataUrl: string } | null>(
-    null,
-  );
+  const [pendentes, setPendentes] = useState<Pendente[]>([]);
+  const pendentesRef = useRef(pendentes);
+  pendentesRef.current = pendentes;
   /* Envios em fila, um depois do outro. Com o campo liberado na hora, dá para
      mandar "oi" e "tudo bem?" antes de o primeiro chegar — e sem a fila os dois
      disputariam o servidor e poderiam chegar invertidos. */
@@ -1104,33 +1329,79 @@ export function Composer({ peerId }: { peerId: string }) {
     if (resposta) campoRef.current?.focus({ preventScroll: true });
   }, [resposta]);
 
-  /* O campo cresce com o texto, até 112px, e só então rola (30/11/2026). Com
-     `rows=1` fixo, uma frase de duas linhas ficava dentro de uma caixa de uma
-     linha, com as setas de rolagem do sistema aparecendo no meio do campo. Sem
-     o que rolar, a barra nem existe (`overflow-y: hidden`). */
-  useLayoutEffect(() => {
-    const c = campoRef.current;
-    if (!c) return;
-    c.style.height = "auto";
-    c.style.height = `${Math.min(c.scrollHeight, 112)}px`;
-    c.style.overflowY = c.scrollHeight > 112 ? "auto" : "hidden";
-    // `gravandoVoz`: o campo some (display: none) e volta com altura zero.
-  }, [text, gravandoVoz]);
+  /* Começou a editar: o texto da mensagem vai para o campo, com o cursor no fim.
+     Terminou (salvou ou desistiu): volta o que estava escrito antes. */
+  const edicaoId = edicao?.id ?? null;
+  useEffect(() => {
+    if (edicaoId) {
+      if (rascunhoRef.current === null) rascunhoRef.current = textoRef.current;
+      const corpo = edicaoRef.current?.body ?? "";
+      setText(corpo);
+      window.requestAnimationFrame(() => {
+        const c = campoRef.current;
+        if (!c) return;
+        c.focus({ preventScroll: true });
+        c.setSelectionRange(corpo.length, corpo.length);
+      });
+    } else if (rascunhoRef.current !== null) {
+      setText(rascunhoRef.current);
+      rascunhoRef.current = null;
+    }
+  }, [edicaoId]);
 
   /* A dica do campo conforme a largura (30/11/2026). Na janela estreita do dock
      "Mensagem… (Ctrl+V cola um print)" não cabe: quebrava em duas linhas, ficava
      cortada e fazia aparecer a barrinha de rolagem. Estreito, vai só "Mensagem…"
      — a dica inteira continua no título do campo, ao passar o mouse. */
   const [campoLargo, setCampoLargo] = useState(true);
-  useEffect(() => {
+  const dica = edicao
+    ? "Editar a mensagem…"
+    : pendentes.length
+      ? "Legenda (opcional)…"
+      : campoLargo
+        ? "Mensagem… (Ctrl+V cola um print)"
+        : "Mensagem…";
+
+  /* O campo cresce com o texto, até 112px, e só então rola (30/11/2026). Com
+     `rows=1` fixo, uma frase de duas linhas ficava dentro de uma caixa de uma
+     linha, com as setas de rolagem do sistema aparecendo no meio do campo. Sem
+     o que rolar, a barra nem existe (`overflow-y: hidden`).
+
+     VAZIO, a altura é a do `rows=1`, sem medir (08/12/2026). O `scrollHeight` de
+     um campo vazio conta a DICA: ao abrir a conversa no dock, a dica longa
+     quebrava em duas linhas, o campo nascia com duas linhas de altura e só
+     voltava ao normal na primeira letra — a dica encurtava logo depois, mas a
+     altura não era medida de novo. */
+  const ajustarAltura = useCallback(() => {
     const c = campoRef.current;
     if (!c) return;
-    const medir = () => setCampoLargo(c.clientWidth >= 270);
+    if (!c.value) {
+      c.style.height = "";
+      c.style.overflowY = "hidden";
+      return;
+    }
+    c.style.height = "auto";
+    c.style.height = `${Math.min(c.scrollHeight, 112)}px`;
+    c.style.overflowY = c.scrollHeight > 112 ? "auto" : "hidden";
+  }, []);
+  // `gravandoVoz`: o campo some (display: none) e volta com altura zero.
+  useLayoutEffect(ajustarAltura, [text, gravandoVoz, dica, ajustarAltura]);
+
+  /* A largura é medida antes da pintura, para a dica longa não aparecer cortada
+     no primeiro quadro; e cada largura nova mede a altura de novo, porque o
+     texto quebra em outro ponto. */
+  useLayoutEffect(() => {
+    const c = campoRef.current;
+    if (!c) return;
+    const medir = () => {
+      setCampoLargo(c.clientWidth >= 270);
+      ajustarAltura();
+    };
     medir();
     const ro = new ResizeObserver(medir);
     ro.observe(c);
     return () => ro.disconnect();
-  }, []);
+  }, [ajustarAltura]);
 
   /* Aviso de "estou digitando", no máximo uma vez a cada 2,5s.
      Sem a trava seria uma requisição por TECLA. A janela que o servidor usa
@@ -1141,9 +1412,34 @@ export function Composer({ peerId }: { peerId: string }) {
     const agora = Date.now();
     if (agora - ultimoAviso.current < 2500) return;
     ultimoAviso.current = agora;
+    if (ehGrupo(peerId)) {
+      void import("@/lib/chat-grupos.functions")
+        .then((m) => m.grupoDigitando({ data: { grupoId: idDoGrupo(peerId) } }))
+        .catch(() => {});
+      return;
+    }
     void import("@/lib/chat.functions")
       .then((m) => m.chatDigitando({ data: { peerId } }))
       .catch(() => {});
+  };
+
+  /* Salva a edição (08/12/2026). O campo volta ao rascunho na hora e o texto
+     novo já aparece no balão (ver `editarMensagem` no chat-store); se a ida
+     falhar, o balão volta ao texto de antes e o aviso diz por quê. */
+  const salvarEdicao = () => {
+    const m = edicao;
+    if (!m) return;
+    const corpo = text.trim();
+    if (!corpo && anexosDaMensagem(m).length === 0) {
+      toast.error("A mensagem não pode ficar vazia.");
+      return;
+    }
+    editarA(peerId, null);
+    campoRef.current?.focus({ preventScroll: true });
+    if (corpo === (m.body ?? "").trim()) return;
+    void editarMensagem(peerId, m.id, corpo).catch((e) => {
+      toast.error(e instanceof Error ? e.message : "Não foi possível editar a mensagem.");
+    });
   };
 
   /* O campo limpa NO ENTER, não quando o servidor responde.
@@ -1153,19 +1449,23 @@ export function Composer({ peerId }: { peerId: string }) {
      na conversa na hora (ver `enviando` no chat-store), então nada se perde de
      vista. */
   const send = () => {
+    if (edicao) {
+      salvarEdicao();
+      return;
+    }
     const corpo = text.trim();
-    const anexo = pending;
-    if (!corpo && !anexo) return;
+    const anexos = pendentes;
+    if (!corpo && anexos.length === 0) return;
     const resp = resposta;
     setText("");
-    setPending(null);
+    setPendentes([]);
     if (resp) responderA(peerId, null);
     // O clique no botão de enviar tira o foco do campo; devolver é o que
     // permite escrever a próxima sem voltar ao mouse.
     campoRef.current?.focus({ preventScroll: true });
 
     filaRef.current = filaRef.current
-      .then(() => sendMessage(peerId, corpo, anexo ?? undefined, resp))
+      .then(() => sendMessage(peerId, corpo, anexos.map(semChaveDoPendente), resp))
       .catch(() => {
         // Devolve ao campo só se ele estiver vazio — nunca por cima do que a
         // pessoa já começou a escrever depois.
@@ -1173,7 +1473,7 @@ export function Composer({ peerId }: { peerId: string }) {
         // campo pode ter mudado até a falha chegar.
         const devolvido = !textoRef.current.trim();
         if (devolvido) setText(corpo);
-        if (anexo) setPending((p) => p ?? anexo);
+        if (anexos.length) setPendentes((p) => (p.length ? p : anexos));
         if (resp && !respostaRef.current) responderA(peerId, resp);
         toast.error(
           devolvido || !corpo
@@ -1188,35 +1488,55 @@ export function Composer({ peerId }: { peerId: string }) {
      mensagens, para não chegarem fora de ordem. Se falhar, o arquivo volta
      como anexo pendente e a pessoa manda de novo com Enter. */
   const enviarGravacao = (a: Attachment) => {
-    const anexo = { name: a.name, type: a.type, dataUrl: a.dataUrl };
+    const anexo: AnexoPendente = { name: a.name, type: a.type, dataUrl: a.dataUrl };
     const resp = resposta;
     if (resp) responderA(peerId, null);
     filaRef.current = filaRef.current
-      .then(() => sendMessage(peerId, "", anexo, resp))
+      .then(() => sendMessage(peerId, "", [anexo], resp))
       .catch(() => {
-        setPending((p) => p ?? anexo);
+        setPendentes((p) => (p.length < MAX_ANEXOS_POR_MENSAGEM ? [...p, comChave(anexo)] : p));
         if (resp && !respostaRef.current) responderA(peerId, resp);
         toast.error("Não foi possível enviar a gravação. Ela voltou para o campo — tente de novo.");
       });
   };
 
+  /* Vários arquivos de uma vez (08/12/2026): pelo clipe, arrastando ou colando.
+     Passou do teto, entra o que cabe e o aviso diz quantos ficaram de fora. */
   const attach = async (files: FileList | File[] | null) => {
-    if (!files?.length) return;
-    const { ok, rejected } = await filesToAttachments(files, currentUser.id);
+    if (!files?.length || edicaoRef.current) return;
+    const lista = Array.from(files);
+    const vagas = MAX_ANEXOS_POR_MENSAGEM - pendentesRef.current.length;
+    if (vagas <= 0) {
+      toast.error(`No máximo ${MAX_ANEXOS_POR_MENSAGEM} arquivos por mensagem.`);
+      return;
+    }
+    if (lista.length > vagas) {
+      const fora = lista.length - vagas;
+      toast.error(
+        `No máximo ${MAX_ANEXOS_POR_MENSAGEM} arquivos por mensagem — ${fora} ${fora === 1 ? "ficou" : "ficaram"} de fora.`,
+      );
+    }
+    const { ok, rejected } = await filesToAttachments(lista.slice(0, vagas), currentUser.id);
     if (rejected.length) toast.error(`Muito grande: ${rejected.join(", ")}`);
-    const a = ok[0];
-    if (a) {
-      setPending({ name: a.name, type: a.type, dataUrl: a.dataUrl });
+    if (ok.length) {
+      setPendentes((p) =>
+        [
+          ...p,
+          ...ok.map((a) => comChave({ name: a.name, type: a.type, dataUrl: a.dataUrl })),
+        ].slice(0, MAX_ANEXOS_POR_MENSAGEM),
+      );
       campoRef.current?.focus({ preventScroll: true });
     }
   };
 
   /* Colar um print (Ctrl+V), como no WhatsApp (pedido do usuário, 14/10/2026).
-     A imagem da área de transferência vira o anexo pendente, com a prévia em
+     A imagem da área de transferência vira anexo pendente, com a prévia em
      cima do campo; Enter manda junto com o texto, se houver. Se o que foi
      copiado também tem texto (uma célula do Excel, um trecho do Word), o texto
-     cola normal — só imagem pura é tratada como print. */
+     cola normal — só imagem pura é tratada como print. Várias imagens coladas
+     de uma vez entram todas (08/12/2026). Editando, só texto. */
   const colar = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (edicaoRef.current) return;
     const dados = e.clipboardData;
     const imagens = Array.from(dados.items)
       .filter((i) => i.kind === "file" && i.type.startsWith("image/"))
@@ -1226,13 +1546,29 @@ export function Composer({ peerId }: { peerId: string }) {
     e.preventDefault();
     const agora = new Date();
     const hora = `${String(agora.getHours()).padStart(2, "0")}${String(agora.getMinutes()).padStart(2, "0")}`;
-    const f = imagens[0]!;
-    const ext = f.type.split("/")[1]?.replace("jpeg", "jpg") || "png";
-    void attach([new File([f], `print-${hora}.${ext}`, { type: f.type })]);
+    void attach(
+      imagens.map((f, i) => {
+        const ext = f.type.split("/")[1]?.replace("jpeg", "jpg") || "png";
+        const sufixo = imagens.length > 1 ? `-${i + 1}` : "";
+        return new File([f], `print-${hora}${sufixo}.${ext}`, { type: f.type });
+      }),
+    );
   };
 
   /* Arrastar um arquivo ou print para cima do campo também anexa. */
   const [arrastando, setArrastando] = useState(false);
+
+  /* Grupo do qual saí, ou que foi apagado (08/12/2026): não há mais onde escrever. */
+  const removido = removidos[peerId];
+  if (removido) {
+    return (
+      <div className="border-t border-border bg-card p-3 text-center text-xs text-muted-foreground">
+        {removido === "apagado"
+          ? "Este grupo foi apagado."
+          : "Você não faz mais parte deste grupo."}
+      </div>
+    );
+  }
 
   return (
     <div
@@ -1240,7 +1576,7 @@ export function Composer({ peerId }: { peerId: string }) {
       /* A faixa do conversor sai da frente aqui (`conversor/use-arraste-de-arquivo.ts`, 04/11/2026). */
       data-aceita-arquivo=""
       onDragOver={(e) => {
-        if (!Array.from(e.dataTransfer.types).includes("Files")) return;
+        if (edicao || !Array.from(e.dataTransfer.types).includes("Files")) return;
         e.preventDefault();
         setArrastando(true);
       }}
@@ -1248,7 +1584,7 @@ export function Composer({ peerId }: { peerId: string }) {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setArrastando(false);
       }}
       onDrop={(e) => {
-        if (!e.dataTransfer.files.length) return;
+        if (edicao || !e.dataTransfer.files.length) return;
         e.preventDefault();
         setArrastando(false);
         void attach(e.dataTransfer.files);
@@ -1259,38 +1595,19 @@ export function Composer({ peerId }: { peerId: string }) {
           Solte para anexar
         </div>
       )}
-      {resposta && (
+      {edicao && <FaixaDeEdicao mensagem={edicao} aoCancelar={() => editarA(peerId, null)} />}
+      {resposta && !edicao && (
         <FaixaDeResposta mensagem={resposta} aoCancelar={() => responderA(peerId, null)} />
       )}
-      {pending && (
-        <div className="mb-2 flex items-start gap-2 rounded-xl border border-border bg-secondary/50 p-2 text-xs">
-          {isImage(pending.type) ? (
-            <img
-              src={pending.dataUrl}
-              alt="Prévia da imagem"
-              className="max-h-40 max-w-[60%] rounded-lg border border-border object-contain shadow-sm"
-            />
-          ) : ehAudio(pending.type) ? (
-            <ReprodutorDeAudio src={pending.dataUrl} semente={pending.name} className="max-w-[60%]" />
-          ) : ehVideo(pending.type) ? (
-            <ReprodutorDeVideo src={pending.dataUrl} className="max-h-40 max-w-[60%]" />
-          ) : (
-            <Paperclip className="h-4 w-4" />
-          )}
-          <div className="min-w-0 flex-1">
-            <div className="truncate font-medium">{pending.name}</div>
-            <div className="mt-0.5 text-[11px] text-muted-foreground">
-              Escreva uma legenda se quiser e aperte Enter para enviar.
-            </div>
-          </div>
-          <button
-            onClick={() => setPending(null)}
-            title="Tirar o anexo"
-            className="rounded p-0.5 text-muted-foreground hover:text-destructive"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
+      {pendentes.length === 1 && !edicao && (
+        <PreviaDeUmAnexo anexo={pendentes[0]!} aoTirar={() => setPendentes([])} />
+      )}
+      {pendentes.length > 1 && !edicao && (
+        <PreviaDeVariosAnexos
+          anexos={pendentes}
+          aoTirar={(chave) => setPendentes((p) => p.filter((a) => a.chave !== chave))}
+          aoTirarTodos={() => setPendentes([])}
+        />
       )}
 
       {emojiOpen && (
@@ -1315,7 +1632,8 @@ export function Composer({ peerId }: { peerId: string }) {
 
       {/* Enquanto grava a voz, o resto da linha some com `hidden` em vez de
           sair da árvore: o botão de voz e o de gravar tela precisam continuar
-          MONTADOS — desmontar no meio descartaria a gravação. */}
+          MONTADOS — desmontar no meio descartaria a gravação. Editando, saem o
+          clipe, a gravação de tela e o microfone: a edição é só do texto. */}
       <div className="flex items-end gap-1.5">
         <button
           onClick={() => setEmojiOpen((v) => !v)}
@@ -1326,8 +1644,8 @@ export function Composer({ peerId }: { peerId: string }) {
         </button>
         <button
           onClick={() => fileRef.current?.click()}
-          className={`rounded-md p-2 text-muted-foreground hover:bg-secondary hover:text-foreground ${gravandoVoz ? "hidden" : ""}`}
-          title="Anexar"
+          className={`rounded-md p-2 text-muted-foreground hover:bg-secondary hover:text-foreground ${gravandoVoz || edicao ? "hidden" : ""}`}
+          title={`Anexar (até ${MAX_ANEXOS_POR_MENSAGEM} arquivos)`}
         >
           <Paperclip className="h-5 w-5" />
         </button>
@@ -1335,9 +1653,10 @@ export function Composer({ peerId }: { peerId: string }) {
           ref={fileRef}
           type="file"
           accept="image/*,application/pdf"
+          multiple
           className="hidden"
           onChange={(e) => {
-            void attach(e.target.files);
+            void attach(e.target.files ? Array.from(e.target.files) : null);
             e.target.value = "";
           }}
         />
@@ -1347,12 +1666,17 @@ export function Composer({ peerId }: { peerId: string }) {
           onChange={(e) => {
             setText(e.target.value);
             // Só quando há o que escrever: apagar a frase inteira não é digitar.
-            if (e.target.value.trim()) avisarDigitando();
+            // E editar não é escrever mensagem nova.
+            if (e.target.value.trim() && !edicaoRef.current) avisarDigitando();
           }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
               send();
+            } else if (e.key === "Escape" && edicaoRef.current) {
+              // Esc desiste da edição, como o X da faixa.
+              e.preventDefault();
+              editarA(peerId, null);
             } else if (e.key === "Escape" && respostaRef.current) {
               // Esc desiste da resposta, como o X da faixa.
               e.preventDefault();
@@ -1361,17 +1685,15 @@ export function Composer({ peerId }: { peerId: string }) {
           }}
           onPaste={colar}
           rows={1}
-          title="Enter envia · Shift+Enter pula a linha · Ctrl+V cola um print"
-          placeholder={
-            pending
-              ? "Legenda (opcional)…"
-              : campoLargo
-                ? "Mensagem… (Ctrl+V cola um print)"
-                : "Mensagem…"
+          title={
+            edicao
+              ? "Enter salva · Shift+Enter pula a linha · Esc cancela"
+              : "Enter envia · Shift+Enter pula a linha · Ctrl+V cola um print"
           }
+          placeholder={dica}
           className={`max-h-28 min-w-0 flex-1 resize-none overflow-y-hidden rounded-2xl border border-border bg-background px-3 py-2 text-sm leading-5 outline-none transition-shadow [scrollbar-width:thin] focus:border-primary focus:ring-2 focus:ring-primary/20 ${gravandoVoz ? "hidden" : ""}`}
         />
-        <span className={gravandoVoz ? "hidden" : "contents"}>
+        <span className={gravandoVoz || edicao ? "hidden" : "contents"}>
           <BotaoGravarTela
             aoConcluir={enviarGravacao}
             rotulo={null}
@@ -1381,8 +1703,16 @@ export function Composer({ peerId }: { peerId: string }) {
         </span>
         {/* Campo vazio: o botão da direita é o microfone, como no WhatsApp.
             Com texto ou anexo, volta a ser o enviar. Gravando, a pílula da
-            gravação toma a linha. */}
-        {!gravandoVoz && (text.trim() || pending) ? (
+            gravação toma a linha. Editando, é sempre o salvar. */}
+        {edicao ? (
+          <button
+            onClick={send}
+            className="rounded-full bg-primary p-2.5 text-primary-foreground transition hover:brightness-110"
+            title="Salvar a edição"
+          >
+            <Check className="h-4 w-4" />
+          </button>
+        ) : !gravandoVoz && (text.trim() || pendentes.length) ? (
           <button
             onClick={send}
             className="rounded-full bg-primary p-2.5 text-primary-foreground transition hover:brightness-110"
@@ -1391,7 +1721,7 @@ export function Composer({ peerId }: { peerId: string }) {
             <Send className="h-4 w-4" />
           </button>
         ) : null}
-        {!gravandoVoz && (text.trim() || pending) ? null : (
+        {edicao || (!gravandoVoz && (text.trim() || pendentes.length)) ? null : (
           <BotaoRecadoDeVoz
             aoGravar={enviarGravacao}
             aoMudarGravando={setGravandoVoz}
@@ -1399,6 +1729,108 @@ export function Composer({ peerId }: { peerId: string }) {
             className="rounded-full p-2"
           />
         )}
+      </div>
+    </div>
+  );
+}
+
+/** Um arquivo esperando o Enter — com a prévia grande, como era antes de poder vários. */
+function PreviaDeUmAnexo({ anexo, aoTirar }: { anexo: Pendente; aoTirar: () => void }) {
+  return (
+    <div className="mb-2 flex items-start gap-2 rounded-xl border border-border bg-secondary/50 p-2 text-xs">
+      {isImage(anexo.type) ? (
+        <img
+          src={anexo.dataUrl}
+          alt="Prévia da imagem"
+          className="max-h-40 max-w-[60%] rounded-lg border border-border object-contain shadow-sm"
+        />
+      ) : ehAudio(anexo.type) ? (
+        <ReprodutorDeAudio src={anexo.dataUrl} semente={anexo.name} className="max-w-[60%]" />
+      ) : ehVideo(anexo.type) ? (
+        <ReprodutorDeVideo src={anexo.dataUrl} className="max-h-40 max-w-[60%]" />
+      ) : (
+        <Paperclip className="h-4 w-4" />
+      )}
+      <div className="min-w-0 flex-1">
+        <div className="truncate font-medium">{anexo.name}</div>
+        <div className="mt-0.5 text-[11px] text-muted-foreground">
+          Escreva uma legenda se quiser e aperte Enter para enviar.
+        </div>
+      </div>
+      <button
+        onClick={aoTirar}
+        title="Tirar o anexo"
+        className="rounded p-0.5 text-muted-foreground hover:text-destructive"
+      >
+        <X className="h-4 w-4" />
+      </button>
+    </div>
+  );
+}
+
+/**
+ * Vários arquivos esperando o Enter (08/12/2026): uma fileira de miniaturas, cada
+ * uma com o seu X. A legenda continua no campo e vai junto, numa mensagem só.
+ */
+function PreviaDeVariosAnexos({
+  anexos,
+  aoTirar,
+  aoTirarTodos,
+}: {
+  anexos: readonly Pendente[];
+  aoTirar: (chave: string) => void;
+  aoTirarTodos: () => void;
+}) {
+  return (
+    <div className="mb-2 rounded-xl border border-border bg-secondary/50 p-2 text-xs">
+      <div className="mb-1.5 flex items-center gap-2">
+        <span className="font-medium">
+          {anexos.length} arquivos
+          <span className="ml-1 font-normal text-muted-foreground">
+            · legenda opcional, Enter envia tudo junto
+          </span>
+        </span>
+        <button
+          type="button"
+          onClick={aoTirarTodos}
+          title="Tirar todos"
+          className="ml-auto rounded p-0.5 text-muted-foreground hover:text-destructive"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        {anexos.map((a) => (
+          <div key={a.chave} className="group/anexo relative h-14 w-14 shrink-0" title={a.name}>
+            {isImage(a.type) ? (
+              <img
+                src={a.dataUrl}
+                alt={a.name}
+                className="h-full w-full rounded-lg border border-border object-cover"
+              />
+            ) : (
+              <div className="flex h-full w-full flex-col items-center justify-center gap-0.5 rounded-lg border border-border bg-background px-1 text-muted-foreground">
+                {ehAudio(a.type) ? (
+                  <Mic className="h-4 w-4" />
+                ) : ehVideo(a.type) ? (
+                  <Video className="h-4 w-4" />
+                ) : (
+                  <FileText className="h-4 w-4" />
+                )}
+                <span className="w-full truncate text-center text-[9px]">{a.name}</span>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={() => aoTirar(a.chave)}
+              title="Tirar este arquivo"
+              aria-label={`Tirar ${a.name}`}
+              className="absolute -right-1.5 -top-1.5 grid h-5 w-5 place-items-center rounded-full border border-border bg-card text-muted-foreground shadow transition hover:text-destructive"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        ))}
       </div>
     </div>
   );

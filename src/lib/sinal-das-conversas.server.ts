@@ -96,21 +96,149 @@ export async function anexoDeMensagemMudou(mensagemId: string): Promise<void> {
 /** Quando cada pessoa releu cada conversa do banco pela última vez ("eu>outro"). */
 const lidaEm = new Map<string, number>();
 
+/** A regra de `precisaReler`, para qualquer conversa: `chave` é "quem>qual". */
+function precisaRelerChave(chave: string, versaoAtual: string, versaoVista: string | undefined) {
+  const agora = Date.now();
+  if (versaoVista === versaoAtual && agora - (lidaEm.get(chave) ?? 0) < RELEITURA_MAXIMA_MS)
+    return false;
+  lidaEm.set(chave, agora);
+  return true;
+}
+
 /**
  * A tela de `eu` precisa da conversa com `outro` do banco? Sim quando o
  * número que ela viu não é o atual, ou quando a última releitura passou de
  * `RELEITURA_MAXIMA_MS`. Se sim, já anota a releitura como feita agora.
  */
 export function precisaReler(eu: number, outro: number, versaoVista: string | undefined): boolean {
-  const chave = `${eu}>${outro}`;
+  return precisaRelerChave(`${eu}>${outro}`, versaoDaConversa(eu, outro), versaoVista);
+}
+
+/* -------------------- Grupos (08/12/2026) --------------------
+
+   O mesmo esquema da conversa entre duas pessoas: um número por grupo, que
+   sobe a cada gravação; a tela devolve o que viu e, igual, ouve "nada novo"
+   sem o banco ser lido. A diferença é que o grupo tem N pontas — quem grava
+   passa a lista de membros, e a lista de conversas de cada um é descartada.
+
+   Os membros ativos de cada grupo ficam lembrados aqui, como a última ida ao
+   banco os viu. É o que deixa a sondagem sem novidade responder sem ler o
+   banco e, ainda assim, sem responder a quem saiu: quem não está na lista
+   lembrada vai ao banco, que é quem decide. */
+
+/** A chave do grupo nos mapas (o id pode vir em maiúsculas do driver). */
+const doGrupo = (grupoId: string) => `g:${grupoId.toLowerCase()}`;
+
+const membrosDoGrupo = new Map<string, Set<number>>();
+const digitandoNoGrupo = new Map<string, Map<number, number>>();
+
+/** O número atual do grupo, para a tela devolver na próxima pergunta. */
+export function versaoDoGrupo(grupoId: string): string {
+  return `${INICIO}.${versoes.get(doGrupo(grupoId)) ?? 0}`;
+}
+
+/** Os membros ativos do grupo, como a última ida ao banco os viu. */
+export function lembrarMembros(grupoId: string, membros: readonly number[]): void {
+  membrosDoGrupo.set(doGrupo(grupoId), new Set(membros));
+}
+
+/** `eu` é membro ativo, pelo que está lembrado? `undefined` = não se sabe (vai ao banco). */
+export function membroLembrado(grupoId: string, eu: number): boolean | undefined {
+  const s = membrosDoGrupo.get(doGrupo(grupoId));
+  return s ? s.has(eu) : undefined;
+}
+
+/**
+ * O grupo mudou (mensagem, edição, membro, nome, foto): as telas releem e a
+ * lista de conversas de cada membro é descartada. `alemDe`: quem também precisa
+ * da lista nova sem ser mais membro (quem saiu ou foi tirado — o grupo some
+ * da lista dele).
+ */
+export function grupoMudou(
+  grupoId: string,
+  membros: readonly number[],
+  alemDe: readonly number[] = [],
+): void {
+  versoes.set(doGrupo(grupoId), ++contador);
+  lembrarMembros(grupoId, membros);
+  for (const p of new Set([...membros, ...alemDe])) esquecer(chaveDasConversas(p));
+}
+
+/**
+ * `eu` leu o grupo: as telas releem (o ✓✓ de quem mandou muda), mas só a MINHA
+ * lista de conversas muda — as não lidas dos outros são as mesmas.
+ */
+export function grupoLido(grupoId: string, eu: number): void {
+  versoes.set(doGrupo(grupoId), ++contador);
+  esquecer(chaveDasConversas(eu));
+}
+
+/** Mudou só o que se vê dentro do grupo aberto (uma reação): as listas continuam valendo. */
+export function reacaoNoGrupoMudou(grupoId: string): void {
+  versoes.set(doGrupo(grupoId), ++contador);
+}
+
+/** Igual a `precisaReler`, para o grupo. */
+export function precisaRelerGrupo(
+  eu: number,
+  grupoId: string,
+  versaoVista: string | undefined,
+): boolean {
+  return precisaRelerChave(`${eu}>${doGrupo(grupoId)}`, versaoDoGrupo(grupoId), versaoVista);
+}
+
+/** `quem` está escrevendo no grupo agora. */
+export function marcarDigitandoNoGrupo(quem: number, grupoId: string): void {
+  const g = doGrupo(grupoId);
+  const m = digitandoNoGrupo.get(g) ?? new Map<number, number>();
+  m.set(quem, Date.now());
+  digitandoNoGrupo.set(g, m);
+}
+
+/** `quem` mandou a mensagem no grupo: o "digitando" dele apaga na hora. */
+export function pararDigitandoNoGrupo(quem: number, grupoId: string): void {
+  digitandoNoGrupo.get(doGrupo(grupoId))?.delete(quem);
+}
+
+/** Quem escreveu no grupo nos últimos 6 segundos, fora `eu`. */
+export function quemDigitaNoGrupo(grupoId: string, eu: number): number[] {
+  const m = digitandoNoGrupo.get(doGrupo(grupoId));
+  if (!m) return [];
   const agora = Date.now();
-  if (
-    versaoVista === versaoDaConversa(eu, outro) &&
-    agora - (lidaEm.get(chave) ?? 0) < RELEITURA_MAXIMA_MS
-  )
-    return false;
-  lidaEm.set(chave, agora);
-  return true;
+  const lista: number[] = [];
+  for (const [quem, em] of m) {
+    if (agora - em > DIGITANDO_VALE_MS) m.delete(quem);
+    else if (quem !== eu) lista.push(quem);
+  }
+  return lista;
+}
+
+/**
+ * Entrou ou saiu um anexo de uma mensagem do grupo — o equivalente de
+ * `anexoDeMensagemMudou`. Nunca lança: o anexo já está gravado.
+ */
+export async function anexoDeMensagemDoGrupoMudou(mensagemId: string): Promise<void> {
+  try {
+    const { getPool, sql } = await import("@/integrations/db.server");
+    const pool = await getPool();
+    const r = await pool
+      .request()
+      .input("id", sql.UniqueIdentifier, mensagemId)
+      .query(
+        `SELECT m.grupo_id, gm.pessoa_id
+           FROM gestor.chat_grupo_mensagens m
+           JOIN gestor.chat_grupo_membros gm ON gm.grupo_id = m.grupo_id AND gm.saiu_em IS NULL
+          WHERE m.id = @id`,
+      );
+    const linhas = r.recordset as { grupo_id: string; pessoa_id: number }[];
+    if (linhas.length)
+      grupoMudou(
+        String(linhas[0]!.grupo_id),
+        linhas.map((l) => l.pessoa_id),
+      );
+  } catch (e) {
+    console.warn("[chat] anexo de grupo sem aviso à conversa:", (e as Error)?.message);
+  }
 }
 
 /** `quem` está escrevendo para `para` agora. */

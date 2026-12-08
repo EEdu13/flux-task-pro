@@ -16,6 +16,13 @@ import { AnimatePresence, motion } from "framer-motion";
 import { useLancadoresRecolhidos } from "@/lib/lancadores";
 import { useFecharAoSair } from "@/hooks/use-fechar-ao-sair";
 import { AcoesDoChat } from "@/components/acoes-do-chat";
+import {
+  AvatarDoGrupo,
+  BotaoNovoGrupo,
+  MenuDoGrupo,
+  ResumoDosMembros,
+} from "@/components/chat-grupo";
+import { ehGrupo } from "@/lib/conversa-do-chat";
 
 /** Largura da janela de conversa — alargada para caber as ações do cabeçalho. */
 const LARGURA = 380;
@@ -39,6 +46,7 @@ export function ChatDock() {
     threads,
     markRead,
     naoLidasFora,
+    grupoDe,
   } = useChat();
   const [panelOpen, setPanelOpen] = useState(false);
   const [q, setQ] = useState("");
@@ -57,6 +65,14 @@ export function ChatDock() {
     () => new Map(threads.map((t) => [t.peer, t.unread || 0])),
     [threads],
   );
+
+  /* Os grupos (08/12/2026), em cima das pessoas: o mais movimentado primeiro. */
+  const grupos = useMemo(() => {
+    const query = q.trim().toLowerCase();
+    return threads
+      .filter((t) => t.grupo && (!query || t.grupo.nome.toLowerCase().includes(query)))
+      .sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+  }, [threads, q]);
 
   const contacts = useMemo(() => {
     const list = [...others].sort((a, b) => {
@@ -126,8 +142,9 @@ export function ChatDock() {
       <div className="pointer-events-none absolute bottom-0 right-52 flex flex-row-reverse items-end gap-3">
         <AnimatePresence initial={false}>
           {expanded.map((id) => {
-            const u = userById.get(id);
-            if (!u) return null;
+            const grupo = ehGrupo(id) ? grupoDe(id) : undefined;
+            const u = ehGrupo(id) ? undefined : userById.get(id);
+            if (!u && !ehGrupo(id)) return null;
             return (
               <motion.div
                 key={id}
@@ -143,20 +160,39 @@ export function ChatDock() {
                 style={{ transformOrigin: "bottom center", width: LARGURA }}
               >
                 <header className="flex items-center gap-2 border-b border-border bg-sidebar px-3 py-2 text-sidebar-foreground">
-                  <div className="relative">
-                    <ChatAvatar user={u} size={30} />
-                    <span className="absolute -bottom-0.5 -right-0.5">
-                      <OnlineDot situacao={situacaoDe(u.id)} />
-                    </span>
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-xs font-semibold">{u.name}</div>
-                    <div className="flex min-w-0 items-center gap-1 text-[10px] opacity-90">
-                      <RotuloDeSituacao situacao={situacaoDe(u.id)} />
-                      <TextoDoStatus userId={u.id} comSeparador />
-                    </div>
-                  </div>
-                  <AcoesDoChat peerId={id} />
+                  {u ? (
+                    <>
+                      <div className="relative">
+                        <ChatAvatar user={u} size={30} />
+                        <span className="absolute -bottom-0.5 -right-0.5">
+                          <OnlineDot situacao={situacaoDe(u.id)} />
+                        </span>
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-xs font-semibold">{u.name}</div>
+                        <div className="flex min-w-0 items-center gap-1 text-[10px] opacity-90">
+                          <RotuloDeSituacao situacao={situacaoDe(u.id)} />
+                          <TextoDoStatus userId={u.id} comSeparador />
+                        </div>
+                      </div>
+                      <AcoesDoChat peerId={id} />
+                    </>
+                  ) : (
+                    /* Grupo (08/12/2026): a foto, o nome, quem está nele e o
+                       menu do grupo no lugar das ações de pessoa. */
+                    <>
+                      <AvatarDoGrupo grupo={grupo} size={30} />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-xs font-semibold">
+                          {grupo?.nome ?? "Grupo"}
+                        </div>
+                        <div className="truncate text-[10px] opacity-90">
+                          <ResumoDosMembros grupo={grupo} />
+                        </div>
+                      </div>
+                      <MenuDoGrupo peerId={id} aoSair={() => closeChat(id)} />
+                    </>
+                  )}
                   <span className="mx-0.5 h-4 w-px bg-white/20" aria-hidden />
                   <button
                     onClick={() => minimizeChat(id)}
@@ -195,9 +231,10 @@ export function ChatDock() {
           />
           <AnimatePresence initial={false}>
             {collapsed.map((id) => {
-              const u = userById.get(id);
-              if (!u) return null;
-              const unread = unreadByPeer.get(u.id) ?? 0;
+              const grupo = ehGrupo(id) ? grupoDe(id) : undefined;
+              const u = ehGrupo(id) ? undefined : userById.get(id);
+              if (!u && !ehGrupo(id)) return null;
+              const unread = unreadByPeer.get(id) ?? 0;
               return (
                 <motion.div
                   key={id}
@@ -215,14 +252,25 @@ export function ChatDock() {
                     className="flex min-w-0 flex-1 items-center gap-2 text-left"
                     title="Abrir conversa"
                   >
-                    <div className="relative shrink-0">
-                      <ChatAvatar user={u} size={28} />
-                      <span className="absolute -bottom-0.5 -right-0.5">
-                        <OnlineDot situacao={situacaoDe(u.id)} />
-                      </span>
-                    </div>
-                    <span className="truncate text-xs font-semibold">{u.name}</span>
-                    <EmojiDoStatus userId={u.id} className="text-xs" />
+                    {u ? (
+                      <>
+                        <div className="relative shrink-0">
+                          <ChatAvatar user={u} size={28} />
+                          <span className="absolute -bottom-0.5 -right-0.5">
+                            <OnlineDot situacao={situacaoDe(u.id)} />
+                          </span>
+                        </div>
+                        <span className="truncate text-xs font-semibold">{u.name}</span>
+                        <EmojiDoStatus userId={u.id} className="text-xs" />
+                      </>
+                    ) : (
+                      <>
+                        <AvatarDoGrupo grupo={grupo} size={28} />
+                        <span className="truncate text-xs font-semibold">
+                          {grupo?.nome ?? "Grupo"}
+                        </span>
+                      </>
+                    )}
                     {unread > 0 && (
                       <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[9px] font-bold text-primary-foreground">
                         {unread}
@@ -272,18 +320,56 @@ export function ChatDock() {
                   <X className="h-4 w-4" />
                 </button>
               </div>
-              <div className="border-b border-border p-2">
-                <div className="relative">
+              <div className="flex items-center gap-1.5 border-b border-border p-2">
+                <div className="relative min-w-0 flex-1">
                   <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
                   <input
                     value={q}
                     onChange={(e) => setQ(e.target.value)}
-                    placeholder="Buscar pessoa…"
+                    placeholder="Buscar pessoa ou grupo…"
                     className="w-full rounded-full border border-border bg-background py-1.5 pl-8 pr-3 text-xs outline-none focus:border-primary"
                   />
                 </div>
+                {/* Grupo novo (08/12/2026): cria e já abre a conversa. */}
+                <BotaoNovoGrupo
+                  compacto
+                  aoCriar={(peer) => {
+                    openChat(peer);
+                    setPanelOpen(false);
+                  }}
+                />
               </div>
               <div className="flex-1 overflow-y-auto">
+                {grupos.length > 0 && (
+                  <>
+                    <div className="px-3 pb-1 pt-2 text-[10px] font-bold uppercase tracking-wide text-muted-foreground">
+                      Grupos
+                    </div>
+                    {grupos.map((t) => (
+                      <button
+                        key={t.peer}
+                        onClick={() => open(t.peer)}
+                        className="flex w-full items-center gap-2.5 border-b border-border/50 px-3 py-2 text-left transition hover:bg-secondary/60"
+                      >
+                        <AvatarDoGrupo grupo={t.grupo} size={38} />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-sm font-medium">{t.grupo!.nome}</div>
+                          <div className="truncate text-[11px] text-muted-foreground">
+                            <ResumoDosMembros grupo={t.grupo} />
+                          </div>
+                        </div>
+                        {t.unread > 0 && (
+                          <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1.5 text-[10px] font-bold text-primary-foreground">
+                            {t.unread}
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                    <div className="px-3 pb-1 pt-2 text-[10px] font-bold uppercase tracking-wide text-muted-foreground">
+                      Pessoas
+                    </div>
+                  </>
+                )}
                 {contacts.map((u) => {
                   const unread = unreadByPeer.get(u.id) ?? 0;
                   return (
@@ -321,7 +407,7 @@ export function ChatDock() {
                     </button>
                   );
                 })}
-                {contacts.length === 0 && (
+                {contacts.length === 0 && grupos.length === 0 && (
                   <div className="px-3 py-6 text-center text-xs text-muted-foreground">
                     Ninguém encontrado.
                   </div>

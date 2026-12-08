@@ -22,7 +22,7 @@ import type { AnexoGravado } from "@/lib/anexo.functions";
 
 /** Onde o anexo pode ser pendurado por este caminho. Sem tipo novo no banco. */
 /* "mural" (06/11/2026): vídeo nos posts do Mural — só vídeo, só o autor. */
-export const DONOS_EM_PEDACOS = ["tarefa", "comentario", "mensagem", "mural"] as const;
+export const DONOS_EM_PEDACOS = ["tarefa", "comentario", "mensagem", "mural", "msg_grupo"] as const;
 export type DonoEmPedacos = (typeof DONOS_EM_PEDACOS)[number];
 
 /** Tamanho máximo de um pedaço. O navegador manda exatamente isto (o último, menos). */
@@ -276,6 +276,11 @@ export async function concluirEnvio(eu: number, envioId: string): Promise<AnexoG
   if (e.donoTipo === "mensagem") {
     const { anexoDeMensagemMudou } = await import("@/lib/sinal-das-conversas.server");
     await anexoDeMensagemMudou(e.donoId);
+  }
+  // O mesmo na conversa do grupo (08/12/2026), em todos os membros.
+  if (e.donoTipo === "msg_grupo") {
+    const { anexoDeMensagemDoGrupoMudou } = await import("@/lib/sinal-das-conversas.server");
+    await anexoDeMensagemDoGrupoMudou(e.donoId);
   }
 
   return {

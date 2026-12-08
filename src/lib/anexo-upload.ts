@@ -146,7 +146,7 @@ function pedacoEmBase64(pedaco: Blob): Promise<string> {
  * de escritório, um soluço no meio de 12 MB é mais provável do que parece.
  */
 export async function subirArquivoEmPedacos(
-  donoTipo: "tarefa" | "comentario" | "mensagem" | "mural",
+  donoTipo: "tarefa" | "comentario" | "mensagem" | "mural" | "msg_grupo",
   donoId: string,
   arquivo: Blob,
   nome: string,

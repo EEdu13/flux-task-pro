@@ -7,9 +7,10 @@ import type { AnexoGravado } from "@/lib/anexo.functions";
  * entrada, com a validação do que vem do navegador. O porquê de tudo está no
  * topo daquele arquivo. */
 
-/* "mural" (06/11/2026): vídeo no post do Mural. */
-type Dono = "tarefa" | "comentario" | "mensagem" | "mural";
-const DONOS: readonly string[] = ["tarefa", "comentario", "mensagem", "mural"];
+/* "mural" (06/11/2026): vídeo no post do Mural. "msg_grupo" (08/12/2026):
+   recado de voz e gravação de tela numa mensagem de grupo do chat. */
+type Dono = "tarefa" | "comentario" | "mensagem" | "mural" | "msg_grupo";
+const DONOS: readonly string[] = ["tarefa", "comentario", "mensagem", "mural", "msg_grupo"];
 const GUID = /^[0-9a-f-]{36}$/i;
 
 /** 2 MB de pedaço viram ~2,7 MB em base64; acima disso nem decodifica. */

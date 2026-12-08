@@ -14,7 +14,7 @@ CREATE TABLE gestor.anexos (
   enviado_por INT NOT NULL,
   enviado_em DATETIMEOFFSET(3) NOT NULL CONSTRAINT DF_anexos_em DEFAULT (sysdatetimeoffset()),
   CONSTRAINT PK_gestor_anexos PRIMARY KEY CLUSTERED (id),
-  CONSTRAINT CK_anexos_dono_tipo CHECK ([dono_tipo]='mensagem' OR [dono_tipo]='tarefa' OR [dono_tipo]='comentario' OR [dono_tipo]='projeto' OR [dono_tipo]='mural'),
+  CONSTRAINT CK_anexos_dono_tipo CHECK ([dono_tipo]='msg_grupo' OR [dono_tipo]='grupo' OR [dono_tipo]='mural' OR [dono_tipo]='projeto' OR [dono_tipo]='comentario' OR [dono_tipo]='tarefa' OR [dono_tipo]='mensagem'),
   CONSTRAINT CK_anexos_tamanho CHECK ([tamanho]>(0))
 );
 CREATE NONCLUSTERED INDEX IX_anexos_dono ON gestor.anexos (dono_tipo, dono_id);
@@ -106,6 +106,54 @@ CREATE TABLE gestor.chamadas (
 );
 CREATE NONCLUSTERED INDEX IX_chamadas_de ON gestor.chamadas (de_pessoa_id, em DESC);
 CREATE NONCLUSTERED INDEX IX_chamadas_para ON gestor.chamadas (para_pessoa_id, situacao, em DESC);
+
+CREATE TABLE gestor.chat_grupo_membros (
+  grupo_id UNIQUEIDENTIFIER NOT NULL,
+  pessoa_id INT NOT NULL,
+  admin BIT NOT NULL CONSTRAINT DF_chat_gm_admin DEFAULT ((0)),
+  entrou_em DATETIMEOFFSET(3) NOT NULL CONSTRAINT DF_chat_gm_em DEFAULT (sysdatetimeoffset()),
+  lida_ate DATETIMEOFFSET(3) NULL,
+  saiu_em DATETIMEOFFSET(3) NULL,
+  saiu_por INT NULL,
+  CONSTRAINT PK_chat_grupo_membros PRIMARY KEY CLUSTERED (grupo_id, pessoa_id),
+  CONSTRAINT FK_chat_gm_grupo FOREIGN KEY (grupo_id) REFERENCES gestor.chat_grupos(id)
+);
+CREATE NONCLUSTERED INDEX IX_chat_gm_pessoa ON gestor.chat_grupo_membros (pessoa_id) WHERE ([saiu_em] IS NULL);
+
+CREATE TABLE gestor.chat_grupo_mensagens (
+  id UNIQUEIDENTIFIER NOT NULL CONSTRAINT DF_chat_gmsg_id DEFAULT (newsequentialid()),
+  grupo_id UNIQUEIDENTIFIER NOT NULL,
+  de_pessoa_id INT NOT NULL,
+  corpo NVARCHAR(MAX) NULL,
+  evento NVARCHAR(20) NULL,
+  em DATETIMEOFFSET(3) NOT NULL CONSTRAINT DF_chat_gmsg_em DEFAULT (sysdatetimeoffset()),
+  resposta_de UNIQUEIDENTIFIER NULL,
+  editada_em DATETIMEOFFSET(3) NULL,
+  CONSTRAINT PK_chat_grupo_mensagens PRIMARY KEY CLUSTERED (id),
+  CONSTRAINT FK_chat_gmsg_grupo FOREIGN KEY (grupo_id) REFERENCES gestor.chat_grupos(id)
+);
+CREATE NONCLUSTERED INDEX IX_chat_gmsg_grupo ON gestor.chat_grupo_mensagens (grupo_id, em DESC);
+
+CREATE TABLE gestor.chat_grupo_reacoes (
+  mensagem_id UNIQUEIDENTIFIER NOT NULL,
+  pessoa_id INT NOT NULL,
+  emoji NVARCHAR(16) NOT NULL,
+  em DATETIMEOFFSET(3) NOT NULL CONSTRAINT DF_chat_greac_em DEFAULT (sysdatetimeoffset()),
+  CONSTRAINT PK_chat_grupo_reacoes PRIMARY KEY CLUSTERED (mensagem_id, pessoa_id),
+  CONSTRAINT FK_chat_greac_mensagem FOREIGN KEY (mensagem_id) REFERENCES gestor.chat_grupo_mensagens(id) ON DELETE CASCADE
+);
+
+CREATE TABLE gestor.chat_grupos (
+  id UNIQUEIDENTIFIER NOT NULL CONSTRAINT DF_chat_grupos_id DEFAULT (newsequentialid()),
+  nome NVARCHAR(80) NOT NULL,
+  foto_anexo_id UNIQUEIDENTIFIER NULL,
+  historico_aberto BIT NOT NULL CONSTRAINT DF_chat_grupos_hist DEFAULT ((0)),
+  criado_por INT NOT NULL,
+  criado_em DATETIMEOFFSET(3) NOT NULL CONSTRAINT DF_chat_grupos_em DEFAULT (sysdatetimeoffset()),
+  excluido_em DATETIMEOFFSET(3) NULL,
+  excluido_por INT NULL,
+  CONSTRAINT PK_gestor_chat_grupos PRIMARY KEY CLUSTERED (id)
+);
 
 CREATE TABLE gestor.comentarios (
   id UNIQUEIDENTIFIER NOT NULL CONSTRAINT DF_comentarios_id DEFAULT (newsequentialid()),
@@ -291,6 +339,7 @@ CREATE TABLE gestor.mensagens (
   em DATETIMEOFFSET(3) NOT NULL CONSTRAINT DF_gestor_msg_em DEFAULT (sysdatetimeoffset()),
   lida_em DATETIMEOFFSET(3) NULL,
   resposta_de UNIQUEIDENTIFIER NULL,
+  editada_em DATETIMEOFFSET(3) NULL,
   CONSTRAINT PK_gestor_mensagens PRIMARY KEY CLUSTERED (id),
   CONSTRAINT CK_gestor_msg_pessoas CHECK ([de_pessoa_id]<>[para_pessoa_id])
 );

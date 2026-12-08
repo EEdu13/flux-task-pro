@@ -209,10 +209,17 @@ export async function permissaoNoAnexo(
       SELECT ${bit(condicao)} FROM gestor.tarefas t
        WHERE t.id = CASE WHEN a.dono_tipo = 'tarefa' THEN a.dono_id
                          ELSE (SELECT c.tarefa_id FROM gestor.comentarios c WHERE c.id = a.dono_id) END), 0)`;
-  const l = await consultar<{ ver: number; remover: number }>(
+  const l = await consultar<{
+    ver: number;
+    remover: number;
+    dono_tipo: string;
+    dono_id: string;
+    meu: number;
+  }>(
     eu,
     { a: { tipo: "guid", valor: anexoId } },
-    `SELECT
+    `SELECT a.dono_tipo, a.dono_id,
+       CASE WHEN a.enviado_por = @eu THEN 1 ELSE 0 END AS meu,
        CASE WHEN a.enviado_por = @eu THEN 1
             WHEN a.dono_tipo IN ('tarefa', 'comentario') THEN ${tarefaDoAnexo(SQL_VE_A_TAREFA)}
             WHEN a.dono_tipo = 'mensagem' THEN ISNULL((
@@ -233,6 +240,15 @@ export async function permissaoNoAnexo(
             ELSE 0 END AS remover
        FROM gestor.anexos a WHERE a.id = @a;`,
   );
+  /* Grupo do chat (08/12/2026): a foto e os anexos das mensagens. A regra mora
+     em `chat-grupos.server`, numa consulta à parte — esta fechadura, que vale
+     para TODOS os anexos, não cita as tabelas dos grupos (como o mural). Quem
+     enviou já pode tudo pela regra de cima. */
+  if (l && !l.meu && (l.dono_tipo === "grupo" || l.dono_tipo === "msg_grupo")) {
+    const { permissaoNoAnexoDoGrupo } = await import("@/lib/chat-grupos.server");
+    const p = await permissaoNoAnexoDoGrupo(eu, l.dono_tipo, String(l.dono_id));
+    return { existe: true, ver: p.ver, remover: p.remover };
+  }
   return { existe: !!l, ver: !!l?.ver, remover: !!l?.remover };
 }
 
@@ -247,6 +263,11 @@ export async function podeVerDonoDeAnexo(eu: number, tipo: string, id: string): 
   if (tipo === "mural") {
     const { postVisivel } = await import("@/lib/mural.server");
     return postVisivel(id);
+  }
+  // Grupo do chat (08/12/2026): membro ativo de grupo vivo — ver `chat-grupos.server`.
+  if (tipo === "grupo" || tipo === "msg_grupo") {
+    const { permissaoNoAnexoDoGrupo } = await import("@/lib/chat-grupos.server");
+    return (await permissaoNoAnexoDoGrupo(eu, tipo, id)).ver;
   }
   const l = await consultar<{ pode: number }>(
     eu,
