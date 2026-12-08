@@ -195,7 +195,16 @@ const juntar = (n: string[]) =>
  * as frases aparecem letra a letra; depois, já prontas — digitar de novo a
  * cada volta ao Início cansaria. Com movimento reduzido, sempre prontas.
  */
-export function BalaoDoBomDia({ frases, chaveDoDia }: { frases: string[]; chaveDoDia: string }) {
+export function BalaoDoBomDia({
+  frases,
+  chaveDoDia,
+  className = "",
+}: {
+  frases: string[];
+  chaveDoDia: string;
+  /** Classes a mais no balão — o Início dá a largura mínima (08/12/2026). */
+  className?: string;
+}) {
   const reduzir = !!useReducedMotion();
   const texto = useMemo(() => frases.join("\n"), [frases]);
   const [jaViu] = useState(() => {
@@ -228,7 +237,7 @@ export function BalaoDoBomDia({ frases, chaveDoDia }: { frases: string[]; chaveD
   const digitando = mostrados < texto.length;
 
   return (
-    <div className="relative mt-3 max-w-md">
+    <div className={`relative mt-3 max-w-md ${className}`}>
       <div className="relative rounded-2xl rounded-tr-sm border border-border bg-background/90 px-4 py-3 shadow-sm backdrop-blur">
         {/* o rabinho do balão, apontando para o avatar à direita */}
         <span

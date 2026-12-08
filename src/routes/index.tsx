@@ -260,14 +260,26 @@ function Home() {
         {/* O topo: quem sou, o que pede atenção agora e os três placares
             (hoje, semana, mês) em anéis — repaginado em 13/10/2026. */}
         <BlocoEntrada indice={0}>
-          <section className="relative overflow-hidden rounded-2xl border border-border bg-card p-6 shadow-sm">
+          {/* As colunas do topo saem da largura do PRÓPRIO cartão, não da janela
+              (08/12/2026): com a barra lateral aberta, uma janela de 1680 px deixa
+              ~1.260 px para o cartão, e as quatro colunas, que entravam a partir de
+              1280 px de janela, espremiam o "Olá" — o balão ficava com uma palavra
+              por linha. Quatro colunas só a partir de ~1.344 px de cartão; antes
+              disso, três, com a ofensiva embaixo (como já era nas telas menores). */}
+          <section className="@container/topo relative overflow-hidden rounded-2xl border border-border bg-card p-6 shadow-sm">
             <div className="pointer-events-none absolute -left-24 -top-32 h-80 w-80 rounded-full bg-primary/10 blur-3xl" />
             <div className="pointer-events-none absolute -bottom-40 right-10 h-72 w-72 rounded-full bg-amber-400/10 blur-3xl" />
-            <div className="relative grid items-center gap-6 lg:grid-cols-[minmax(0,1.5fr)_auto_minmax(0,0.8fr)] xl:grid-cols-[minmax(0,1.45fr)_minmax(0,0.85fr)_auto_minmax(0,0.7fr)]">
+            <div className="relative grid items-center gap-6 @min-[58rem]/topo:grid-cols-[minmax(0,1.5fr)_auto_minmax(0,0.8fr)] @min-[84rem]/topo:grid-cols-[minmax(0,1.45fr)_minmax(0,0.85fr)_auto_minmax(0,0.7fr)]">
               {/* O avatar à direita do "Olá", da data até o botão (16/10/2026):
-                  ele dá um pulinho e acena. Sem avatar, um convite para montar. */}
-              <div className="flex items-stretch gap-3">
-                <div className="min-w-0 self-center">
+                  ele dá um pulinho e acena. Sem avatar, um convite para montar.
+
+                  (08/12/2026) O boneco tem tamanho fixo e não estica mais com o
+                  balão (`items-center`, e não `items-stretch`): a caixa dele
+                  seguia a altura do texto, a câmera 3D enquadra sempre a mesma
+                  altura do corpo, e o boneco crescia e era cortado dos lados.
+                  Quem cede espaço agora é ele — ver `AvatarDoInicio`. */}
+              <div className="@container/ola flex items-center gap-3">
+                <div className="self-center">
                   <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-primary">
                     {hojeExtenso}
                   </div>
@@ -276,6 +288,10 @@ function Home() {
                   </h1>
                   {/* O avatar falando o resumo do dia, digitando (19/10/2026). */}
                   <BalaoDoBomDia
+                    /* Largura mínima legível: o balão nunca fica com uma palavra
+                       por linha. Só quando o bloco tem ao menos 20rem — no celular
+                       estreito, ele usa o que houver. */
+                    className="@min-[20rem]/ola:min-w-[17rem]"
                     chaveDoDia={`fluxo:bomdia:${currentUser.id}:${hojeIso}`}
                     frases={frasesDoBomDia({
                       nome: currentUser.name.split(" ")[0] ?? currentUser.name,
@@ -296,7 +312,7 @@ function Home() {
 
               {/* Solto no meio do topo, sem cartão (pedido do usuário, 13/10/2026).
                   Em tela menor desce para baixo de tudo, na largura inteira. */}
-              <div className="order-last lg:col-span-3 xl:order-none xl:col-span-1">
+              <div className="order-last @min-[58rem]/topo:col-span-3 @min-[84rem]/topo:order-none @min-[84rem]/topo:col-span-1">
                 {/* A ofensiva no lugar do "Seu ritmo" (pedido do usuário, 19/10/2026). */}
                 <OfensivaSemanal
                   ofensiva={ofensiva}
@@ -794,7 +810,15 @@ function AvatarDoInicio({
   useAniversariosDeHoje();
   const [montado, setMontado] = useState(false);
   useEffect(() => setMontado(true), []);
-  const caixa = "relative -my-6 hidden min-h-[290px] w-[230px] shrink-0 sm:block";
+  /* Tamanho FIXO, na mesma proporção nos dois tamanhos (08/12/2026): a câmera
+     enquadra sempre a mesma altura do corpo, então caixa mais alta era boneco
+     maior e cortado dos lados. Quem decide é a largura do bloco do "Olá"
+     (`@container/ola`), descontado o balão (17rem) e o espaço entre os dois:
+       - de 32,5rem em diante, o boneco inteiro (230 × 290);
+       - de 28,5rem a 32,5rem, menor (170 × 215);
+       - abaixo disso, some — e o balão fica com a largura toda. */
+  const caixa =
+    "relative -my-6 hidden h-[215px] w-[170px] shrink-0 self-center @min-[28.5rem]/ola:block @min-[32.5rem]/ola:h-[290px] @min-[32.5rem]/ola:w-[230px]";
   if (!montado || !carregado) return <div className={caixa} />;
   return (
     <div className={caixa}>
