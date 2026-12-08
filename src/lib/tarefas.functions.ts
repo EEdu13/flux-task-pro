@@ -593,8 +593,14 @@ export async function criarTarefaPeloServidor(
  * conclusão, que já foi gravada. E não duplica — o INSERT não cria a mesma
  * ocorrência duas vezes (ver `gravarNoBanco`), então a tela de quem ainda está
  * com a versão antiga do app, que também a cria, não gera uma segunda.
+ *
+ * Devolve o prazo da próxima e quando ela entra na lista, ou `null` se não há
+ * próxima (série encerrada, ou falhou). Quem usa a resposta é `estenderSerie`.
  */
-async function criarProximaOcorrencia(eu: number, id: string): Promise<void> {
+async function criarProximaOcorrencia(
+  eu: number,
+  id: string,
+): Promise<{ prazo: Date; aparece: Date } | null> {
   try {
     const { getPool, sql } = await import("@/integrations/db.server");
     const pool = await getPool();
@@ -603,13 +609,32 @@ async function criarProximaOcorrencia(eu: number, id: string): Promise<void> {
       .input("id", sql.UniqueIdentifier, id)
       .query(`SELECT ${COLUNAS_TAREFA} FROM gestor.tarefas t WHERE t.id=@id`);
     const linha = r.recordset[0] as LinhaTarefa | undefined;
-    if (!linha || !linha.recorrente || !linha.prazo) return;
+    if (!linha || !linha.recorrente || !linha.prazo) return null;
 
     const { inicioDoDiaEmBrasilia, meiaNoiteDeAmanhaEmBrasilia, proximaOcorrenciaEmBrasilia } =
       await import("@/lib/recorrencia");
     const { fimDoPrazoEfetivo } = await import("@/lib/dias-uteis");
     const proxima = proximaOcorrenciaEmBrasilia(paraApp(linha));
-    if (!proxima) return;
+    if (!proxima) return null;
+
+    /* Nasce amanhã — ou, se a atual foi concluída ANTES do prazo, só
+       depois do dia do prazo dela (15/10/2026). A mensal de 01/11
+       concluída em 13/10 fazia a de 01/12 aparecer já no dia 14; a pessoa
+       via uma pendente nova, concluía de novo, e o prazo saltava um mês
+       por dia (01/12, 01/01…). Na diária nada muda: o prazo é hoje.
+
+       E se a próxima é para HOJE (a de ontem concluída com atraso,
+       28/10/2026), ela nasce já: o "amanhã" a esconderia até a meia-noite
+       e o card do dia não abriria.
+
+       A tela faz a mesma conta para dizer quando ela aparece — ver
+       `quandoAparece`, em fim-da-serie.ts. */
+    const nasceEm = new Date(
+      Math.max(
+        Math.min(meiaNoiteDeAmanhaEmBrasilia().getTime(), inicioDoDiaEmBrasilia(proxima).getTime()),
+        fimDoPrazoEfetivo(linha.prazo) + 1,
+      ),
+    );
 
     await gravarNoBanco(
       eu,
@@ -635,36 +660,139 @@ async function criarProximaOcorrencia(eu: number, id: string): Promise<void> {
         ordem: linha.ordem,
         origem: "criou pela recorrência, ao concluir a anterior",
         dataReal: null,
-        /* Nasce amanhã — ou, se a atual foi concluída ANTES do prazo, só
-           depois do dia do prazo dela (15/10/2026). A mensal de 01/11
-           concluída em 13/10 fazia a de 01/12 aparecer já no dia 14; a pessoa
-           via uma pendente nova, concluía de novo, e o prazo saltava um mês
-           por dia (01/12, 01/01…). Na diária nada muda: o prazo é hoje.
-
-           E se a próxima é para HOJE (a de ontem concluída com atraso,
-           28/10/2026), ela nasce já: o "amanhã" a esconderia até a meia-noite
-           e o card do dia não abriria. */
-        nasceEm: new Date(
-          Math.max(
-            Math.min(
-              meiaNoiteDeAmanhaEmBrasilia().getTime(),
-              inicioDoDiaEmBrasilia(proxima).getTime(),
-            ),
-            fimDoPrazoEfetivo(linha.prazo) + 1,
-          ),
-        ),
+        nasceEm,
         anteriorId: id,
       },
       true,
     );
+    return { prazo: proxima, aparece: nasceEm };
   } catch (e) {
     console.error("[tarefas] próxima ocorrência não foi criada:", {
       tarefa: id,
       por: eu,
       erro: (e as Error)?.message,
     });
+    return null;
   }
 }
+
+/**
+ * Estende uma série que acabou: o "Continuar" do aviso "Fim da série" (08/12/2026).
+ *
+ * Mudar o "repetir até" de uma tarefa já concluída não cria a próxima, porque
+ * quem cria é a conclusão (`criarProximaOcorrencia`), e ela já passou. Foi
+ * assim que séries de pack de 25/11 continuaram paradas mesmo depois de alguém
+ * estender a data. Aqui as duas coisas vão juntas: o limite novo e a próxima
+ * ocorrência.
+ *
+ * Só a partir da ÚLTIMA da série: concluída, e sem outra ativa depois dela com
+ * o mesmo título e responsável. Estender a partir de uma ocorrência antiga
+ * duplicaria a que já existe.
+ *
+ * `ate` é o dia "AAAA-MM-DD" (vale até 23:59 de Brasília); nulo é sem limite.
+ */
+export const estenderSerie = createServerFn({ method: "POST" })
+  .validator(
+    semIdentidade((e: { id: string; ate?: string | null }) => {
+      const id = guid(e?.id);
+      if (!id) throw new Error("Tarefa inválida");
+      const ate = typeof e?.ate === "string" && e.ate ? e.ate : null;
+      if (ate && !/^\d{4}-\d{2}-\d{2}$/.test(ate)) throw new Error("Data inválida");
+      return { id, ate };
+    }),
+  )
+  .handler(
+    comSessao(
+      async (
+        eu,
+        d: { id: string; ate: string | null },
+      ): Promise<{ proxima: string; aparece: string }> => {
+        /* A mesma fechadura de mudar a situação ou o prazo: o responsável, quem
+           criou, a chefia e a gerência. Quem só foi mencionado acompanha, mas
+           não decide se a série continua. */
+        const { permissaoNaTarefa } = await import("@/lib/permissoes.server");
+        const permissao = await permissaoNaTarefa(eu, d.id);
+        if (!permissao.ver) throw new Error("Você não tem acesso a esta tarefa.");
+
+        const { getPool, sql } = await import("@/integrations/db.server");
+        const pool = await getPool();
+        const linha = (
+          await pool
+            .request()
+            .input("id", sql.UniqueIdentifier, d.id)
+            .query(
+              `SELECT ${COLUNAS_TAREFA} FROM gestor.tarefas t
+                WHERE t.id=@id AND t.arquivada_em IS NULL`,
+            )
+        ).recordset[0] as LinhaTarefa | undefined;
+        if (!linha) throw new Error("Tarefa não encontrada.");
+        if (!permissao.conteudo && linha.responsavel_id !== eu) {
+          throw new Error("Só o responsável, quem criou, a chefia ou a gerência estendem a série.");
+        }
+        /* O aviso abre no clique de concluir, e a gravação da conclusão pode
+           ainda estar a caminho. */
+        if (linha.situacao !== "concluida" || !linha.prazo) {
+          throw new Error(
+            "A série se estende a partir da ocorrência concluída. Se acabou de concluir, tente de novo em instantes.",
+          );
+        }
+
+        const segue = await pool
+          .request()
+          .input("id", sql.UniqueIdentifier, d.id)
+          .input("titulo", sql.NVarChar, linha.titulo)
+          .input("responsavel", sql.Int, linha.responsavel_id)
+          .input("prazo", sql.DateTimeOffset, linha.prazo)
+          .query(
+            `SELECT TOP 1 1 AS segue FROM gestor.tarefas
+              WHERE id <> @id AND recorrente = 1 AND titulo = @titulo
+                AND responsavel_id = @responsavel AND prazo > @prazo
+                AND arquivada_em IS NULL`,
+          );
+        if (segue.recordset.length > 0) {
+          throw new Error("Esta série já continua: a próxima ocorrência existe.");
+        }
+
+        /* Confere ANTES de gravar: com um limite antes da próxima data, a série
+           continuaria acabada e o "estendeu" do histórico mentiria. */
+        const ate = d.ate ? new Date(`${d.ate}T23:59:59-03:00`) : null;
+        const { proximaOcorrenciaEmBrasilia } = await import("@/lib/recorrencia");
+        const prevista = proximaOcorrenciaEmBrasilia({
+          ...paraApp(linha),
+          recurring: true,
+          recurringUntil: ate ? ate.toISOString() : null,
+        });
+        if (!prevista) {
+          throw new Error(
+            "Com essa data a série não tem próxima ocorrência. Escolha uma data mais adiante.",
+          );
+        }
+
+        const texto = d.ate
+          ? `estendeu a repetição até ${d.ate.slice(8, 10)}/${d.ate.slice(5, 7)}/${d.ate.slice(0, 4)}`
+          : "estendeu a repetição, sem data para acabar";
+        await pool
+          .request()
+          .input("id", sql.UniqueIdentifier, d.id)
+          .input("ate", sql.DateTimeOffset, ate)
+          .input("eu", sql.Int, eu)
+          .input("texto", sql.NVarChar(500), texto)
+          .query(
+            `UPDATE gestor.tarefas SET recorrente = 1, recorre_ate = @ate WHERE id = @id;
+             INSERT INTO gestor.historico_da_tarefa (tarefa_id, autor_id, tipo, texto)
+             VALUES (@id, @eu, N'editada', @texto);`,
+          );
+
+        const criada = await criarProximaOcorrencia(eu, d.id);
+        if (!criada) {
+          throw new Error(
+            "O limite foi estendido, mas a próxima ocorrência não foi criada. Tente de novo.",
+          );
+        }
+        return { proxima: criada.prazo.toISOString(), aparece: criada.aparece.toISOString() };
+      },
+    ),
+  );
 
 /**
  * Grava a tarefa — cria ou atualiza — com tudo que decorre dela: conclusão e

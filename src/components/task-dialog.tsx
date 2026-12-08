@@ -11,7 +11,9 @@ import {
   guardarRascunhoDeComentario,
   lerRascunhoDeComentario,
 } from "@/lib/rascunho-de-comentario";
-import type { ActivityKind, Attachment, ChecklistItem } from "@/lib/fluxo-types";
+import type { ActivityKind, Attachment, ChecklistItem, Task } from "@/lib/fluxo-types";
+import { FimDaSerieDialog, type EscolhaDoFimDaSerie } from "@/components/fim-da-serie";
+import { fimDoDia, temOcorrenciaDepois } from "@/lib/fim-da-serie";
 import { AttachmentList, AttachmentBadge } from "@/components/attachment-list";
 import { BotaoRecadoDeVoz } from "@/components/recado-de-voz";
 import { BotaoGravarTela } from "@/components/gravar-tela";
@@ -81,6 +83,9 @@ export function TaskDialog() {
   const [recurringUntil, setRecurringUntil] = useState<string>("");
   const [recurringWeekdays, setRecurringWeekdays] = useState<number[]>([]);
   const [recurringMonthDay, setRecurringMonthDay] = useState<number | null>(null);
+  /* A gravação que espera a resposta do "Fim da série": concluir e tirar a
+     repetição de uma vez (ver `handleSubmit`). */
+  const [fimDaSerie, setFimDaSerie] = useState<Partial<Task> | null>(null);
   const [requireProof, setRequireProof] = useState(false);
   const [estimateHM, setEstimateHM] = useState("");
   /* O dia em que a tarefa de fato terminou ("yyyy-MM-dd"). Vazio = não
@@ -274,6 +279,7 @@ export function TaskDialog() {
     setTags(v.tags);
     setMentions(v.mentions);
     setChecklistLocal(v.checklist);
+    setFimDaSerie(null);
     checklistTocadoRef.current = false;
     valoresIniciaisRef.current = v;
     satelitesAplicadosRef.current = null;
@@ -822,6 +828,22 @@ export function TaskDialog() {
       estimatedMinutes: estMinutes && estMinutes > 0 ? estMinutes : undefined,
       actualCompletionDate: status === "concluida" && dataReal ? dataReal : null,
     };
+    /* Fim da série (08/12/2026): concluir E tirar a repetição na mesma vez faz
+       desta a última, e a próxima nunca nasce. Foi o que encerrou duas
+       renovações de certificado anuais em 08/12. Pergunta antes; a resposta
+       decide o que vai (`concluirComEscolha`). */
+    if (
+      editing?.recurring &&
+      editing.status !== "concluida" &&
+      status === "concluida" &&
+      !repete &&
+      !semPrazo &&
+      prazoIso &&
+      !temOcorrenciaDepois(editing, tasks)
+    ) {
+      setFimDaSerie(payload);
+      return;
+    }
     /* O checklist sobe junto, nos dois caminhos. Era o que faltava na tarefa
        existente: `updateTask` recebia só os campos do formulário, e a lista
        dependia de ter sido gravada aos poucos por outra via. */
@@ -830,6 +852,31 @@ export function TaskDialog() {
     /* Salvou: não há mais nada pendente. Zerar aqui é o que permite fechar sem
        o diálogo perguntar, e evita que o bloqueio de rota dispare na navegação
        logo em seguida. */
+    originalRef.current = "";
+    closeTaskDialog();
+  };
+
+  /* A resposta do "Fim da série". Continuar devolve a repetição como está no
+     formulário: tirá-la ("Sem recorrência", desmarcar a caixa, "remover
+     recorrência") só desliga a chave e limpa o "repetir até", e a frequência,
+     os dias e o dia do mês continuam aqui. */
+  const concluirComEscolha = (escolha: EscolhaDoFimDaSerie) => {
+    const pendente = fimDaSerie;
+    if (!editing || !pendente) return;
+    setFimDaSerie(null);
+    const patch: Partial<Task> =
+      escolha.tipo === "encerrar"
+        ? pendente
+        : {
+            ...pendente,
+            frequency,
+            recurring: true,
+            recurringUntil: escolha.ate ? fimDoDia(escolha.ate) : null,
+            recurringWeekdays: frequency === "semanal" ? recurringWeekdays : null,
+            recurringMonthDay:
+              frequency === "mensal" || frequency === "anual" ? recurringMonthDay : null,
+          };
+    updateTask(editing.id, { ...patch, checklist: checklistLocal });
     originalRef.current = "";
     closeTaskDialog();
   };
@@ -1710,6 +1757,24 @@ export function TaskDialog() {
           </div>
         </div>
       </div>
+      {/* A série como estava, com o prazo que vai ser gravado: é dela que sai
+          a próxima data que a janela mostra. */}
+      {fimDaSerie && editing && (
+        <FimDaSerieDialog
+          tarefa={{
+            ...editing,
+            ...fimDaSerie,
+            frequency,
+            recurring: true,
+            recurringWeekdays,
+            recurringMonthDay,
+            recurringUntil: editing.recurringUntil ?? null,
+          }}
+          modo="removendo"
+          aoEscolher={concluirComEscolha}
+          aoVoltar={() => setFimDaSerie(null)}
+        />
+      )}
     </div>
   );
 }

@@ -41,6 +41,8 @@ import { empilharDesfazer } from "@/lib/undo-stack";
 import { semAcento } from "@/lib/texto-busca";
 import { venceEm } from "@/lib/prazo";
 import { RECORRENCIA_DO_PACK, proximaOcorrencia, quandoVoltaNoPack } from "./recorrencia";
+import { avisarFimDaSerie, ehUltimaPeloLimite, temOcorrenciaDepois } from "./fim-da-serie";
+import { podeMexerNoConteudo } from "./permissoes";
 import {
   avisarHistoricoMudou,
   EVENTO_HISTORICO,
@@ -1350,13 +1352,29 @@ export function FluxoProvider({ children }: { children: ReactNode }) {
    * Mora aqui e não nas telas porque são oito lugares que concluem tarefa — do
    * kanban ao modo foco — e o nono nasceria mudo. Os dois caminhos que chegam
    * em "concluida" (updateTask e moveTask) chamam esta função.
+   *
+   * `depois` é a tarefa com o que esta gravação muda: a janela da tarefa pode
+   * concluir e mexer na repetição de uma vez só, e é a repetição de DEPOIS que
+   * decide se a série acabou.
    */
-  const avisarConclusao = (anterior: Task) => {
+  const avisarConclusao = (anterior: Task, depois: Task = anterior) => {
     // Não anunciar o que vai ser barrado: sem comprovante a conclusão não passa.
     if (anterior.requireProof && !taskHasProof(anterior)) return;
+    /* Fim da série (08/12/2026): era a última antes do "repetir até", e a
+       próxima não vai nascer. Pergunta se continua — em 25/11, 32 séries de
+       pack pararam assim sem ninguém perceber. Só para quem pode estender (a
+       mesma regra do servidor em `estenderSerie`). */
+    if (
+      ehUltimaPeloLimite(depois) &&
+      !temOcorrenciaDepois(depois, state.tasks) &&
+      (depois.assigneeId === currentUser.id ||
+        podeMexerNoConteudo(depois, currentUser, state.users))
+    ) {
+      avisarFimDaSerie({ ...depois, status: "concluida" });
+    }
     const voltarPara = anterior.status;
     // Compromisso do pack que se repete: o aviso diz quando ele volta.
-    const volta = anterior.inPack ? proximaOcorrencia(anterior) : null;
+    const volta = depois.inPack ? proximaOcorrencia(depois) : null;
     empilharDesfazer({
       label: `Concluída: ${anterior.title}`,
       descricao: volta ? quandoVoltaNoPack(volta) : undefined,
@@ -1669,7 +1687,7 @@ export function FluxoProvider({ children }: { children: ReactNode }) {
     updateTask: (id, patch) => {
       const anterior = state.tasks.find((t) => t.id === id);
       if (patch.status === "concluida" && anterior && anterior.status !== "concluida") {
-        avisarConclusao(anterior);
+        avisarConclusao(anterior, { ...anterior, ...patch });
       }
       setState((s) => {
         const prev = s.tasks.find((t) => t.id === id);
