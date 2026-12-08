@@ -213,7 +213,10 @@ export function FimDaSerieDialog({
           {proxima && tarefa.dueDate && (
             <p className="rounded-md bg-sky-500/[0.07] px-3 py-2 text-[12px] leading-relaxed text-sky-800 dark:text-sky-200">
               A próxima é para <strong>{dataLonga(proxima)}</strong> e aparece na lista{" "}
-              <strong>{rotuloDeQuandoAparece(quandoAparece(proxima, tarefa.dueDate))}</strong>.
+              <strong>
+                {rotuloDeQuandoAparece(quandoAparece(proxima, tarefa.dueDate, !!tarefa.inPack))}
+              </strong>
+              .
             </p>
           )}
         </div>

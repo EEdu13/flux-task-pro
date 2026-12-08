@@ -353,7 +353,34 @@ type GravacaoDaTarefa = {
    * isso não foi criada de novo. Quem chamou não tem o que completar nela.
    */
   ignorada?: boolean;
+  /** A próxima ocorrência, quando esta gravação concluiu e ela já nasceu. Ver `salvarTarefa`. */
+  proxima?: TarefaDoBanco | null;
 };
+
+/**
+ * A ocorrência que acabou de nascer, no formato da lista, para a tela pôr no
+ * quadro sem esperar a releitura. Só se já nasceu (`criada_em` não está no
+ * futuro): a do pack que nasce amanhã continua escondida até lá.
+ */
+async function lerOcorrenciaNascida(id: string): Promise<TarefaDoBanco | null> {
+  try {
+    const { getPool, sql } = await import("@/integrations/db.server");
+    const pool = await getPool();
+    const r = await pool
+      .request()
+      .input("id", sql.UniqueIdentifier, id)
+      .query(
+        `SELECT ${COLUNAS_TAREFA} FROM gestor.tarefas t
+          WHERE t.id=@id AND t.arquivada_em IS NULL AND t.criada_em <= SYSDATETIMEOFFSET()`,
+      );
+    const linha = r.recordset[0] as LinhaTarefa | undefined;
+    return linha ? { ...paraApp(linha), reactions: [] } : null;
+  } catch (e) {
+    // A releitura da lista a traz depois; não vale derrubar a conclusão por isso.
+    console.warn("[tarefas] próxima ocorrência não foi lida:", (e as Error)?.message);
+    return null;
+  }
+}
 
 export const salvarTarefa = createServerFn({ method: "POST" })
   .validator(
@@ -548,11 +575,22 @@ export const salvarTarefa = createServerFn({ method: "POST" })
       const r = await gravarNoBanco(eu, d, !permissao?.existe || permissao.conteudo);
       // Nada gravado: era a próxima ocorrência, e ela já existia. Ver o INSERT.
       if (!r) return { id: d.id ?? "", nova: false, ignorada: true };
-      if (r.concluiu) await criarProximaOcorrencia(eu, r.id);
+      /* A próxima que já nasceu volta junto (08/12/2026): a de hoje, depois
+         de concluir com atraso a de ontem, e a de fora do pack, que nasce na
+         hora. Sem isto ela só aparecia na releitura completa da lista, até 5
+         minutos depois, e o aviso "o de hoje já está na sua lista" mentia
+         nesse intervalo. */
+      let proxima: TarefaDoBanco | null = null;
+      if (r.concluiu) {
+        const criada = await criarProximaOcorrencia(eu, r.id);
+        if (criada?.id && criada.aparece.getTime() <= Date.now()) {
+          proxima = await lerOcorrenciaNascida(criada.id);
+        }
+      }
       /* `nova` diz a quem chamou se esta gravação CRIOU a tarefa. Quem grava o
          checklist em seguida precisa saber: os itens com que a tarefa nasceu
          fazem parte da criação, não são "adicionou" um por um. */
-      return { id: r.id, nova: r.nova };
+      return { id: r.id, nova: r.nova, proxima };
     }),
   );
 
@@ -594,13 +632,15 @@ export async function criarTarefaPeloServidor(
  * ocorrência duas vezes (ver `gravarNoBanco`), então a tela de quem ainda está
  * com a versão antiga do app, que também a cria, não gera uma segunda.
  *
- * Devolve o prazo da próxima e quando ela entra na lista, ou `null` se não há
- * próxima (série encerrada, ou falhou). Quem usa a resposta é `estenderSerie`.
+ * Devolve o prazo da próxima, quando ela entra na lista e o id dela (nulo se
+ * ela já existia), ou `null` se não há próxima (série encerrada, ou falhou).
+ * Usam a resposta `estenderSerie` e `salvarTarefa`, que devolve à tela a que
+ * já nasceu.
  */
 async function criarProximaOcorrencia(
   eu: number,
   id: string,
-): Promise<{ prazo: Date; aparece: Date } | null> {
+): Promise<{ prazo: Date; aparece: Date; id: string | null } | null> {
   try {
     const { getPool, sql } = await import("@/integrations/db.server");
     const pool = await getPool();
@@ -628,15 +668,28 @@ async function criarProximaOcorrencia(
        e o card do dia não abriria.
 
        A tela faz a mesma conta para dizer quando ela aparece — ver
-       `quandoAparece`, em fim-da-serie.ts. */
-    const nasceEm = new Date(
-      Math.max(
-        Math.min(meiaNoiteDeAmanhaEmBrasilia().getTime(), inicioDoDiaEmBrasilia(proxima).getTime()),
-        fimDoPrazoEfetivo(linha.prazo) + 1,
-      ),
-    );
+       `quandoAparece`, em fim-da-serie.ts.
 
-    await gravarNoBanco(
+       Isso vale para o PACK. Fora dele, a próxima nasce na hora (decisão do
+       usuário, 08/12/2026): quem conclui a recorrente de "Atribuídas a mim"
+       quer ver a seguinte já na lista. A tela marca com o selo "Próxima
+       repetição" no dia em que ela nasce, para ninguém achar que é a mesma
+       (ver `ehProximaRepeticao`). O risco aceito: dá para concluir a seguinte
+       em sequência. Os 5 s para trás são folga contra a diferença de relógio
+       entre o servidor e o banco, que lê `criada_em <= agora`. */
+    const nasceEm = !linha.no_pack
+      ? new Date(Date.now() - 5_000)
+      : new Date(
+          Math.max(
+            Math.min(
+              meiaNoiteDeAmanhaEmBrasilia().getTime(),
+              inicioDoDiaEmBrasilia(proxima).getTime(),
+            ),
+            fimDoPrazoEfetivo(linha.prazo) + 1,
+          ),
+        );
+
+    const gravada = await gravarNoBanco(
       eu,
       {
         id: null,
@@ -665,7 +718,7 @@ async function criarProximaOcorrencia(
       },
       true,
     );
-    return { prazo: proxima, aparece: nasceEm };
+    return { prazo: proxima, aparece: nasceEm, id: gravada?.id ?? null };
   } catch (e) {
     console.error("[tarefas] próxima ocorrência não foi criada:", {
       tarefa: id,

@@ -79,7 +79,7 @@ import { BuscaComTags } from "@/components/busca-com-tags";
 import { FiltroDeTags, SEM_SELECAO_DE_TAGS, type SelecaoDeTags } from "@/components/filtro-de-tags";
 import { ReacoesDaTarefa } from "@/components/reacoes-da-tarefa";
 import { MidiaNoCartao } from "@/components/midia-no-cartao";
-import { SeloNova } from "@/components/selo-nova";
+import { SeloDeOntem, SeloNova } from "@/components/selo-nova";
 import {
   SEM_SELECAO_DE_PESSOAS,
   passaNoFiltroDePessoas,
@@ -2481,6 +2481,7 @@ const MioloDoCartaoDoPack = memo(function MioloDoCartaoDoPack({
         <div className={`flex-1 text-sm font-medium leading-snug ${done ? "line-through" : ""}`}>
           <SeloDoProjeto projectId={task.projectId} />
           {task.title}
+          <SeloDeOntem task={task} className="ml-1.5 align-middle" />
           <SeloNova task={task} className="ml-1.5 align-middle" />
         </div>
         <button

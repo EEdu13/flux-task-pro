@@ -91,11 +91,17 @@ export function proximaSeContinuar(
 
 /**
  * Quando a próxima entra na lista: a mesma conta do servidor (`nasceEm`, em
- * `criarProximaOcorrencia`). Amanhã à meia-noite; já, se ela é para hoje; e
- * nunca antes de acabar o dia do prazo da atual (concluir adiantado não traz a
- * seguinte mais cedo).
+ * `criarProximaOcorrencia`). Fora do pack, na hora. No pack: amanhã à
+ * meia-noite; já, se ela é para hoje; e nunca antes de acabar o dia do prazo
+ * da atual (concluir adiantado não traz a seguinte mais cedo).
  */
-export function quandoAparece(proxima: Date, prazoAtual: string, agora: Date = new Date()): Date {
+export function quandoAparece(
+  proxima: Date,
+  prazoAtual: string,
+  noPack: boolean,
+  agora: Date = new Date(),
+): Date {
+  if (!noPack) return agora;
   return new Date(
     Math.max(
       Math.min(

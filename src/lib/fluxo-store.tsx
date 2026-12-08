@@ -43,11 +43,20 @@ import { venceEm } from "@/lib/prazo";
 import { RECORRENCIA_DO_PACK, proximaOcorrencia, quandoVoltaNoPack } from "./recorrencia";
 import { avisarFimDaSerie, ehUltimaPeloLimite, temOcorrenciaDepois } from "./fim-da-serie";
 import { podeMexerNoConteudo } from "./permissoes";
+import { rotuloDoVencimento } from "./selos-da-recorrencia";
+import type { TarefaDoBanco } from "./tarefas.functions";
 import {
   avisarHistoricoMudou,
   EVENTO_HISTORICO,
   type DetalheDoHistorico,
 } from "./historico-eventos";
+
+/**
+ * A próxima ocorrência que o servidor criou ao concluir e que já nasceu
+ * (08/12/2026): `enviarTarefa` avisa, e a store a põe no quadro. Ver
+ * `salvarTarefa`.
+ */
+const EVENTO_OCORRENCIA_NASCEU = "fluxo:ocorrencia-nasceu";
 
 /**
  * O mínimo que o store precisa saber de alguém vindo da IAM. Declarado aqui de
@@ -789,7 +798,7 @@ async function enviarTarefa(t: Task, origem?: string): Promise<void> {
   const chave = t.id.toLowerCase();
   try {
     const api = await import("@/lib/tarefas.functions");
-    const { nova, ignorada } = await api.salvarTarefa({
+    const { nova, ignorada, proxima } = await api.salvarTarefa({
       data: {
         id: t.id,
         title: t.title,
@@ -855,6 +864,13 @@ async function enviarTarefa(t: Task, origem?: string): Promise<void> {
       });
     }
     avisarHistoricoMudou(t.id);
+    /* A conclusão fez nascer a próxima ocorrência, e ela já vale para hoje: a
+       store a põe no quadro agora, sem esperar a releitura da lista. */
+    if (proxima && typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent<TarefaDoBanco>(EVENTO_OCORRENCIA_NASCEU, { detail: proxima }),
+      );
+    }
     /* Deu certo. Tira esta tarefa da lista de pendências: ela pode ter sido
        regravada por outro caminho — a pessoa mexeu de novo e dessa vez foi — e
        continuar na lista faria o aviso de erro insistir por algo já salvo.
@@ -1220,6 +1236,27 @@ export function FluxoProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener(EVENTO_HISTORICO, aoMudar);
   }, []);
 
+  /* A ocorrência que nasceu agora entra no quadro na hora (08/12/2026): a de
+     hoje, depois de concluir com atraso a de ontem, e a de fora do pack, que
+     nasce ao concluir. Antes ela esperava a releitura completa da lista, até 5
+     minutos. Se a releitura chegar antes, ela já está lá e nada muda. Os
+     satélites vêm vazios, como na releitura. */
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const aoNascer = (e: Event) => {
+      const t = (e as CustomEvent<TarefaDoBanco>).detail;
+      if (!t?.id) return;
+      const chave = t.id.toLowerCase();
+      setState((s) =>
+        s.tasks.some((x) => x.id.toLowerCase() === chave)
+          ? s
+          : { ...s, tasks: [...s.tasks, { ...t, comments: [], checklist: [], activity: [] }] },
+      );
+    };
+    window.addEventListener(EVENTO_OCORRENCIA_NASCEU, aoNascer);
+    return () => window.removeEventListener(EVENTO_OCORRENCIA_NASCEU, aoNascer);
+  }, []);
+
   /* === Ponte do WhatsApp ===
      O que havia aqui era um canal em tempo real do Supabase escutando a tabela
      onde o bot gravava. Cada linha nova era comparada com o usuário logado e,
@@ -1373,11 +1410,17 @@ export function FluxoProvider({ children }: { children: ReactNode }) {
       avisarFimDaSerie({ ...depois, status: "concluida" });
     }
     const voltarPara = anterior.status;
-    // Compromisso do pack que se repete: o aviso diz quando ele volta.
-    const volta = depois.inPack ? proximaOcorrencia(depois) : null;
+    /* Recorrente: o aviso diz quando ela volta. No pack, "amanhã" ou o dia;
+       fora dele, a próxima já nasceu agora (08/12/2026) e entra na lista com o
+       selo "Próxima repetição". */
+    const volta = proximaOcorrencia(depois);
     empilharDesfazer({
       label: `Concluída: ${anterior.title}`,
-      descricao: volta ? quandoVoltaNoPack(volta) : undefined,
+      descricao: !volta
+        ? undefined
+        : depois.inPack
+          ? quandoVoltaNoPack(volta)
+          : `A próxima repetição já entrou na lista e vence ${rotuloDoVencimento(volta)}.`,
       undo: () =>
         setState((s) => {
           // Desfazer honesto: concluir também creditou pontos e gravou uma
