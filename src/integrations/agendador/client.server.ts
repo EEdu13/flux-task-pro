@@ -34,6 +34,17 @@ export interface ReservaDeSala {
   responsavel: string;
   para_nome: string;
   status: string;
+  /* Os três abaixo são do contrato de alterar e cancelar (09/12/2026), em
+     `docs/agendador-alterar-e-cancelar-reserva.md`. Um Agendador que ainda não
+     tem as rotas novas não os manda, e é isso que mantém os botões escondidos:
+     sem `pode_editar`, o CONECTA não oferece alterar nem cancelar. */
+  /** Se quem está na sessão pode alterar e cancelar esta reserva AGORA. Quem
+   *  decide é o Agendador, que tem a regra; o CONECTA só obedece. */
+  pode_editar?: boolean;
+  /** Para quem é a reserva, pelo id da IAM; `null` quando é de quem reservou. */
+  para_iam_id?: number | null;
+  /** Os convidados, pelos ids da IAM — para a alteração abrir com eles marcados. */
+  participantes_iam?: number[];
 }
 
 export interface NovaReserva {
@@ -63,8 +74,34 @@ export interface ReservaCriada {
   participantesIgnorados: number[];
 }
 
+/**
+ * O que muda numa reserva. Só vai o que mudou: o que fica de fora o Agendador
+ * mantém como está. Assim, um campo que o CONECTA não conhece (um convidado de
+ * fora da lista, por exemplo) não é apagado só porque a tela não o mostrou.
+ */
+export interface MudancaDeReserva {
+  /** Data, início e fim andam juntos: o Agendador confere o choque com os três. */
+  janela?: { data: string; inicio: string; fim: string };
+  salaId?: number;
+  motivo?: string;
+  /** A lista inteira dos convidados, que substitui a anterior. */
+  participantesIam?: number[];
+  /** Para quem é. `iamId: null` e `nome: ""` devolvem a reserva para quem reservou. */
+  para?: { iamId: number | null; nome: string };
+}
+
 export type AgendadorFalha =
-  "credenciais" | "sem_acesso" | "conflito" | "invalido" | "indisponivel" | "inesperado";
+  | "credenciais"
+  | "sem_acesso"
+  | "sem_permissao"
+  | "conflito"
+  | "alterada_por_outro"
+  | "invalido"
+  | "encerrada"
+  | "nao_encontrada"
+  | "nao_suportado"
+  | "indisponivel"
+  | "inesperado";
 
 export interface DetalheConflito {
   inicio: string;
@@ -106,7 +143,7 @@ interface Resposta {
  * Só lança quando a rede falha, que não é erro de credencial nem de regra.
  */
 async function bruto(
-  method: "GET" | "POST",
+  method: "GET" | "POST" | "PATCH" | "DELETE",
   caminho: string,
   token: string,
   corpo?: unknown,
@@ -147,6 +184,20 @@ function erroDaResposta({ status, body }: Resposta): AgendadorError {
   if (codigo === "conflito") {
     const c = body.conflito as DetalheConflito | undefined;
     return new AgendadorError(msg, "conflito", codigo, status, c);
+  }
+  /* Os três do contrato de alterar e cancelar. Vêm antes dos status porque o
+     `sem_permissao` é um 403 que NÃO é falta de acesso ao Agendador: a pessoa
+     entra lá, só não pode mexer na reserva de outro. */
+  if (codigo === "sem_permissao") return new AgendadorError(msg, "sem_permissao", codigo, status);
+  if (codigo === "encerrada") return new AgendadorError(msg, "encerrada", codigo, status);
+  if (codigo === "reserva_nao_encontrada") {
+    return new AgendadorError(msg, "nao_encontrada", codigo, status);
+  }
+  /* 409 que NÃO é choque de horário: outra tela mexeu na mesma reserva no
+     mesmo instante. Vem sem o objeto `conflito`, e o remédio é outro — reler a
+     reserva e tentar de novo, não escolher outro horário. */
+  if (codigo === "alterada_por_outro") {
+    return new AgendadorError(msg, "alterada_por_outro", codigo, status);
   }
   if (status === 401) return new AgendadorError(msg, "credenciais", codigo, status);
   if (status === 403) return new AgendadorError(msg, "sem_acesso", codigo, status);
@@ -226,7 +277,13 @@ export async function listarAgenda(
     bruto("GET", `/api/integracao/salas/agenda?${q.toString()}`, token),
   );
   if (r.status !== 200) throw erroDaResposta(r);
-  return (r.body.reservas as ReservaDeSala[] | undefined) ?? [];
+  /* O contrato pede que a agenda não traga as canceladas. O filtro aqui é só
+     cinto de segurança: uma cancelada que escapasse ocuparia a grade e
+     impediria reservar um horário que está livre. O Agendador grava o status
+     em inglês — "active" e "cancelled" —, e a regex pega os dois jeitos. */
+  return ((r.body.reservas as ReservaDeSala[] | undefined) ?? []).filter(
+    (x) => !/^cancel/i.test(x.status ?? ""),
+  );
 }
 
 export async function criarReserva(
@@ -254,4 +311,61 @@ export async function criarReserva(
     reserva: r.body.reserva as ReservaDeSala,
     participantesIgnorados: (r.body.participantes_ignorados as number[] | undefined) ?? [],
   };
+}
+
+/**
+ * 404 ou 405 sem o código de "reserva não encontrada" quer dizer que a ROTA não
+ * existe: é um Agendador de antes do contrato de alterar e cancelar. Separado
+ * do erro comum porque a mensagem é outra — não adianta tentar de novo, é pelo
+ * próprio Agendador até ele ser atualizado.
+ */
+function rotaQueNaoExiste(r: Resposta): AgendadorError | null {
+  if (r.status !== 404 && r.status !== 405) return null;
+  if (String(r.body.code ?? "") === "reserva_nao_encontrada") return null;
+  return new AgendadorError(
+    "O Agendador ainda não aceita alterar ou cancelar reservas pelo CONECTA.",
+    "nao_suportado",
+    "",
+    r.status,
+  );
+}
+
+/** Altera uma reserva. Quem pode, e até quando, é o Agendador que decide. */
+export async function editarReserva(
+  token: string,
+  eu: number,
+  id: number,
+  m: MudancaDeReserva,
+): Promise<ReservaCriada> {
+  const corpo: Record<string, unknown> = {};
+  if (m.janela) {
+    corpo.data = m.janela.data;
+    corpo.inicio = m.janela.inicio;
+    corpo.fim = m.janela.fim;
+  }
+  if (m.salaId !== undefined) corpo.sala_id = m.salaId;
+  if (m.motivo !== undefined) corpo.motivo = m.motivo;
+  if (m.participantesIam !== undefined) corpo.participantes_iam = m.participantesIam;
+  if (m.para) {
+    corpo.para_iam_id = m.para.iamId;
+    corpo.para_nome = m.para.nome;
+  }
+
+  const r = await comVinculo(token, eu, () =>
+    bruto("PATCH", `/api/integracao/salas/reservas/${id}`, token, corpo),
+  );
+  if (r.status !== 200) throw rotaQueNaoExiste(r) ?? erroDaResposta(r);
+
+  return {
+    reserva: r.body.reserva as ReservaDeSala,
+    participantesIgnorados: (r.body.participantes_ignorados as number[] | undefined) ?? [],
+  };
+}
+
+/** Cancela uma reserva. O Agendador guarda como cancelada; a agenda deixa de trazê-la. */
+export async function cancelarReserva(token: string, eu: number, id: number): Promise<void> {
+  const r = await comVinculo(token, eu, () =>
+    bruto("DELETE", `/api/integracao/salas/reservas/${id}`, token),
+  );
+  if (r.status !== 200 && r.status !== 204) throw rotaQueNaoExiste(r) ?? erroDaResposta(r);
 }

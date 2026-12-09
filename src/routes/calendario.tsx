@@ -18,6 +18,7 @@ import {
   Plus,
   Repeat,
   RotateCcw,
+  TriangleAlert,
   Zap,
   Eye,
 } from "lucide-react";
@@ -51,7 +52,8 @@ import { sectors, statusColor, statusLabels, type User } from "@/lib/fluxo-types
 import { openTaskContext } from "@/components/task-context-menu";
 import { dataParaIso } from "@/lib/data-iso";
 import { nomeCurto } from "@/lib/nome-curto";
-import { RESERVA_CRIADA, abrirReservaDeSala } from "@/components/reserva-de-sala-modal";
+import { RESERVAS_MUDARAM, abrirReservaDeSala } from "@/components/reserva-de-sala-modal";
+import { podeAlterarReserva } from "@/lib/horario-de-sala";
 import { listarAgendaDeSalas, type ReservaDeSala } from "@/lib/reservas-sala.functions";
 import { toast } from "sonner";
 import { GradeDeHoras, type BlocoNaGrade } from "@/components/grade-de-horas";
@@ -266,19 +268,30 @@ function CalendarioPage() {
   /** As salas só são buscadas onde aparecem: fora da visão em linhas e se não estão ocultas. */
   const faixaDasSalas = view === "linhas" || prefs.ocultarSalas ? null : faixa;
 
-  /* Reserva feita por cima do calendário (pela agenda do dia, pelo raio): relê
-     a faixa, senão a sala recém-reservada só apareceria ao trocar de mês. */
+  /* Reserva criada, alterada ou cancelada por cima do calendário (pela agenda
+     do dia, pelo raio): relê a faixa, senão a mudança só apareceria ao trocar
+     de mês. */
   const [versaoReservas, setVersaoReservas] = useState(0);
   useEffect(() => {
-    const aoCriar = () => setVersaoReservas((v) => v + 1);
-    window.addEventListener(RESERVA_CRIADA, aoCriar);
-    return () => window.removeEventListener(RESERVA_CRIADA, aoCriar);
+    const aoMudar = () => setVersaoReservas((v) => v + 1);
+    window.addEventListener(RESERVAS_MUDARAM, aoMudar);
+    return () => window.removeEventListener(RESERVAS_MUDARAM, aoMudar);
   }, []);
+
+  /* Falha ao ler as salas (09/12/2026). Antes era silenciosa, e o mês sem
+     reuniões parecia de salas livres. Agora vira uma faixa discreta acima da
+     grade, com "Tentar de novo" — uma linha só, sem toast: o calendário é de
+     TAREFAS, e o Agendador fora do ar não pode encher a tela de aviso.
+     `tentando` só mostra que o clique foi ouvido; não há nova sondagem. */
+  const [falhaDasSalas, setFalhaDasSalas] = useState<string | null>(null);
+  const [tentandoSalas, setTentandoSalas] = useState(false);
 
   useEffect(() => {
     if (!faixaDasSalas) {
       setReservas([]);
       setFaixaCarregada(null);
+      setFalhaDasSalas(null);
+      setTentandoSalas(false);
       return;
     }
     let vivo = true;
@@ -287,19 +300,26 @@ function CalendarioPage() {
         if (!vivo) return;
         setReservas(r.reservas);
         setFaixaCarregada(faixaDasSalas);
+        setFalhaDasSalas(null);
       })
-      /* Falha em silêncio: esta tela é o calendário de TAREFAS, e o Agendador
-         fora do ar não pode esvaziá-la nem encher de aviso. Quem precisa saber
-         que ele caiu está na tela de reserva, onde o erro aparece. */
-      .catch(() => {
+      .catch((e) => {
         if (!vivo) return;
         setReservas([]);
         setFaixaCarregada(null);
+        setFalhaDasSalas(textoDaFalhaDasSalas(e));
+      })
+      .finally(() => {
+        if (vivo) setTentandoSalas(false);
       });
     return () => {
       vivo = false;
     };
   }, [faixaDasSalas, versaoReservas]);
+
+  const tentarSalasDeNovo = useCallback(() => {
+    setTentandoSalas(true);
+    setVersaoReservas((v) => v + 1);
+  }, []);
 
   const reservasPorDia = useMemo(() => {
     const m = new Map<string, ReservaDeSala[]>();
@@ -479,7 +499,12 @@ function CalendarioPage() {
 
      Estes três são estáveis (`useCallback`) porque as grades são memorizadas:
      abrir e fechar a agenda ou o menu do dia não redesenha o mês inteiro. */
-  const abrirReservas = useCallback((iso: string) => abrirReservaDeSala(iso), []);
+  /* Com a reserva clicada (09/12/2026): a da pessoa abre a alteração; a dos
+     outros, o dia, como antes. Sem reserva ("Nenhuma sala reservada"), o dia. */
+  const abrirReservas = useCallback(
+    (iso: string, r?: ReservaDeSala) => abrirReservaDeSala(iso, undefined, r),
+    [],
+  );
   const abrirMenuDoDia = useCallback(
     (x: number, y: number, iso: string, count: number, faixa?: FaixaDeHorario) =>
       setDayCtx({ x, y, date: iso, count, faixa }),
@@ -708,6 +733,25 @@ function CalendarioPage() {
             <CoresDoCalendario prefs={prefs} aoMudar={mudarPrefs} />
           </div>
         </div>
+
+        {falhaDasSalas && faixaDasSalas && (
+          <div
+            role="status"
+            className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs"
+          >
+            <TriangleAlert className="h-3.5 w-3.5 shrink-0 text-warning" />
+            <span className="min-w-0 flex-1">{falhaDasSalas}</span>
+            <button
+              type="button"
+              onClick={tentarSalasDeNovo}
+              disabled={tentandoSalas}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1 font-medium transition hover:bg-secondary disabled:opacity-60"
+            >
+              <RotateCcw className={`h-3 w-3 ${tentandoSalas ? "animate-spin" : ""}`} />
+              {tentandoSalas ? "Tentando…" : "Tentar de novo"}
+            </button>
+          </div>
+        )}
 
         {scope === "todos" && equipe.length > 1 && (
           <div className="mb-3">
@@ -1179,6 +1223,19 @@ function TaskPill({
   );
 }
 
+/** O texto da faixa de falha das salas. Pela forma do erro, não pela classe —
+ *  ver `lerFalha` no modal de reserva. */
+function textoDaFalhaDasSalas(e: unknown): string {
+  const motivo = (e as { motivo?: string } | null)?.motivo;
+  if (motivo === "sem_acesso") {
+    return "Seu usuário não tem acesso ao Agendador, então as reservas de sala não aparecem aqui. Fale com a TI.";
+  }
+  if (motivo === "credenciais") {
+    return "Sua sessão expirou e as reservas de sala não carregaram. Entre novamente.";
+  }
+  return "As reservas de sala não carregaram: o Agendador não respondeu. Os dias podem parecer livres sem estar.";
+}
+
 /**
  * A reserva de sala dentro do calendário de tarefas.
  *
@@ -1194,7 +1251,9 @@ function ReservaPill({ r, onClick }: { r: ReservaDeSala; onClick: () => void }) 
         e.stopPropagation();
         onClick();
       }}
-      title={`${r.sala} · ${r.inicio}–${r.fim} · ${r.motivo} · ${r.responsavel}`}
+      title={`${r.sala} · ${r.inicio}–${r.fim} · ${r.motivo} · ${r.responsavel}${
+        podeAlterarReserva(r) ? " · clique para alterar ou cancelar" : ""
+      }`}
       className="pointer-events-auto flex w-full items-center gap-1 rounded border border-primary/40 px-1 py-0.5 text-left text-[10px] transition hover:bg-primary/10"
     >
       <DoorOpen className="h-2.5 w-2.5 shrink-0 text-primary" />
@@ -1225,7 +1284,7 @@ function MonthGrid({
   reservasPorDia: Map<string, ReservaDeSala[]>;
   compromissos: Compromisso[];
   marcas: Map<string, MarcaDoDia>;
-  onReservaClick: (iso: string) => void;
+  onReservaClick: (iso: string, r?: ReservaDeSala) => void;
   onCompromissoClick: (c: Compromisso) => void;
   onDayClick: (iso: string) => void;
   onDayContext: (x: number, y: number, iso: string, count: number) => void;
@@ -1321,7 +1380,7 @@ function MonthGrid({
                 </div>
               )}
               {salas.slice(0, 2).map((r) => (
-                <ReservaPill key={r.id} r={r} onClick={() => onReservaClick(iso)} />
+                <ReservaPill key={r.id} r={r} onClick={() => onReservaClick(iso, r)} />
               ))}
               {salas.length > 2 && (
                 <div className="text-[10px] text-primary">+{salas.length - 2} reservas</div>
@@ -1394,7 +1453,7 @@ function blocosDaGrade({
   users: User[];
   destaque: Destaque;
   onTaskClick: (id: string) => void;
-  onReservaClick: (iso: string) => void;
+  onReservaClick: (iso: string, r?: ReservaDeSala) => void;
   onCompromissoClick: (c: Compromisso) => void;
 }): BlocoNaGrade[] {
   const blocos: BlocoNaGrade[] = [];
@@ -1445,8 +1504,10 @@ function blocosDaGrade({
         cor: "var(--color-primary)",
         estilo: "contorno",
         icone: "porta",
-        dica: `${r.sala} · ${r.inicio}–${r.fim} · ${r.motivo} · ${r.responsavel}`,
-        aoClicar: () => onReservaClick(iso),
+        dica: `${r.sala} · ${r.inicio}–${r.fim} · ${r.motivo} · ${r.responsavel}${
+          podeAlterarReserva(r) ? " · clique para alterar ou cancelar" : ""
+        }`,
+        aoClicar: () => onReservaClick(iso, r),
       });
     }
 
@@ -1626,7 +1687,7 @@ function WeekGrid({
   reservasPorDia: Map<string, ReservaDeSala[]>;
   compromissos: Compromisso[];
   marcas: Map<string, MarcaDoDia>;
-  onReservaClick: (iso: string) => void;
+  onReservaClick: (iso: string, r?: ReservaDeSala) => void;
   onCompromissoClick: (c: Compromisso) => void;
   onDayClick: (iso: string) => void;
   onDayContext: (x: number, y: number, iso: string, count: number, faixa?: FaixaDeHorario) => void;
@@ -1755,7 +1816,7 @@ function DayGrid({
   destaque: Destaque;
   reservasDoDia: ReservaDeSala[];
   compromissos: Compromisso[];
-  onReservaClick: (iso: string) => void;
+  onReservaClick: (iso: string, r?: ReservaDeSala) => void;
   onCompromissoClick: (c: Compromisso) => void;
   onDayClick: (iso: string) => void;
   onDayContext: (x: number, y: number, iso: string, count: number, faixa?: FaixaDeHorario) => void;
@@ -1851,7 +1912,7 @@ function DayView({
   destaque: Destaque;
   reservasDoDia: ReservaDeSala[];
   mostrarSalas: boolean;
-  onReservaClick: (iso: string) => void;
+  onReservaClick: (iso: string, r?: ReservaDeSala) => void;
   onTaskClick: (id: string) => void;
   onNew: () => void;
   onReorder: (ids: string[]) => void;
@@ -2031,8 +2092,10 @@ function DayView({
               {reservasDoDia.map((r) => (
                 <button
                   key={r.id}
-                  onClick={() => onReservaClick(r.data)}
-                  title={`${r.sala} · ${r.motivo} · ${r.responsavel}`}
+                  onClick={() => onReservaClick(r.data, r)}
+                  title={`${r.sala} · ${r.motivo} · ${r.responsavel}${
+                    podeAlterarReserva(r) ? " · clique para alterar ou cancelar" : ""
+                  }`}
                   className="w-full rounded-md border border-primary/40 bg-primary/5 p-2 text-left transition hover:bg-primary/10"
                 >
                   <div className="flex items-center gap-1.5 text-xs font-semibold tabular-nums">

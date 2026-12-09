@@ -7,6 +7,8 @@
  * arquivos, bastava mudar uma delas para a agenda oferecer o que a grade recusa.
  */
 
+import { isoParaData } from "@/lib/data-iso";
+
 /** "14:30" → 870. A conta toda é em minutos desde a meia-noite. */
 export const emMinutos = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
 
@@ -42,6 +44,32 @@ export function janelasLivres(ocupados: Intervalo[], de: number, ate: number): I
   }
   if (ate - cursor >= PASSO) livres.push({ de: cursor, ate });
   return livres;
+}
+
+/** "2026-12-09" + "14:30" → o instante em ms, no fuso de quem está olhando. */
+export function instanteDe(data: string, hhmm: string): number | null {
+  const quando = isoParaData(data);
+  if (!quando) return null;
+  quando.setMinutes(emMinutos(hhmm));
+  return quando.getTime();
+}
+
+/**
+ * Se dá para alterar e cancelar a reserva agora (09/12/2026).
+ *
+ * Quem decide de quem é a reserva é o Agendador (`pode_editar`), que tem a
+ * regra. Aqui só se soma o relógio: a agenda foi lida há algum tempo, e uma
+ * reunião que terminou desde então não oferece mais o botão. Sem o campo — um
+ * Agendador de antes do contrato de alterar e cancelar — a resposta é sempre
+ * não, e os botões não aparecem.
+ */
+export function podeAlterarReserva(
+  r: { data: string; fim: string; pode_editar?: boolean },
+  agora = Date.now(),
+): boolean {
+  if (r.pode_editar !== true) return false;
+  const fim = instanteDe(r.data, r.fim);
+  return fim !== null && fim > agora;
 }
 
 /** "1h", "30 min", "1h30". */

@@ -5,6 +5,7 @@ import {
   semIdentidade,
 } from "@/integrations/iam/funcao-com-sessao";
 import type {
+  MudancaDeReserva,
   ReservaCriada,
   ReservaDeSala,
   SalaDeReuniao,
@@ -174,5 +175,88 @@ export const reservarSalaDeReuniao = createServerFn({ method: "POST" })
       if (!token) throw new Error("Sessão expirada. Entre novamente.");
 
       return ag.criarReserva(token, eu, dados);
+    }),
+  );
+
+/** Id de reserva do Agendador. */
+const reserva = (v: unknown): number => {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n <= 0) throw new Error("Reserva inválida");
+  return n;
+};
+
+/**
+ * Altera uma reserva (contrato de 09/12/2026).
+ *
+ * Só vai o que mudou — ver `MudancaDeReserva`. Quem pode alterar é o Agendador
+ * que decide, pelo token: a tela só oferece o botão quando a própria agenda
+ * dele diz `pode_editar`, mas a palavra final é a resposta desta chamada.
+ *
+ * Além dos erros de `reservarSalaDeReuniao`, pode chegar:
+ *   • "sem_permissao"  → a reserva é de outra pessoa
+ *   • "encerrada"      → a reunião já terminou
+ *   • "nao_encontrada" → a reserva sumiu (cancelada por outra tela)
+ *   • "nao_suportado"  → o Agendador ainda não tem a rota
+ */
+export const editarReservaDeSala = createServerFn({ method: "POST" })
+  .validator(
+    semIdentidade(
+      (e: {
+        id: number;
+        janela?: { data: string; inicio: string; fim: string };
+        salaId?: number;
+        motivo?: string;
+        participantesIam?: number[];
+        para?: { iamId: number | null; nome: string };
+      }) => {
+        const m: MudancaDeReserva = {};
+        if (e.janela) {
+          const inicio = hora(e.janela.inicio);
+          const fim = hora(e.janela.fim);
+          if (inicio >= fim) throw new Error("A hora de término deve ser maior que a de início");
+          m.janela = { data: data(e.janela.data), inicio, fim };
+        }
+        if (e.salaId !== undefined) m.salaId = sala(e.salaId);
+        if (e.motivo !== undefined) {
+          m.motivo = texto(e.motivo, 255);
+          if (!m.motivo) throw new Error("Informe o motivo da reunião");
+        }
+        if (e.participantesIam !== undefined) m.participantesIam = pessoas(e.participantesIam);
+        if (e.para) {
+          m.para = {
+            iamId: e.para.iamId ? pessoa(e.para.iamId) : null,
+            nome: texto(e.para.nome, 120),
+          };
+        }
+        if (Object.keys(m).length === 0) throw new Error("Nada para alterar");
+        return { id: reserva(e.id), mudanca: m };
+      },
+    ),
+  )
+  .handler(
+    comSessao(async (eu, dados): Promise<ReservaCriada> => {
+      const { lerSessao } = await import("@/integrations/iam/session.server");
+      const ag = await import("@/integrations/agendador/client.server");
+
+      const token = lerSessao();
+      if (!token) throw new Error("Sessão expirada. Entre novamente.");
+
+      return ag.editarReserva(token, eu, dados.id, dados.mudanca);
+    }),
+  );
+
+/** Cancela uma reserva. Mesmas regras e erros de `editarReservaDeSala`. */
+export const cancelarReservaDeSala = createServerFn({ method: "POST" })
+  .validator(semIdentidade((e: { id: number }) => ({ id: reserva(e.id) })))
+  .handler(
+    comSessao(async (eu, dados): Promise<{ ok: true }> => {
+      const { lerSessao } = await import("@/integrations/iam/session.server");
+      const ag = await import("@/integrations/agendador/client.server");
+
+      const token = lerSessao();
+      if (!token) throw new Error("Sessão expirada. Entre novamente.");
+
+      await ag.cancelarReserva(token, eu, dados.id);
+      return { ok: true };
     }),
   );

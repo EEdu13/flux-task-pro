@@ -7,7 +7,9 @@ import {
   ChevronRight,
   DoorOpen,
   Loader2,
+  Pencil,
   Search,
+  Trash2,
   Users,
   X,
 } from "lucide-react";
@@ -16,9 +18,20 @@ import { UserAvatar } from "@/components/user-avatar";
 import { TravaScroll } from "@/components/trava-scroll";
 import { useFluxo } from "@/lib/fluxo-store";
 import { dataParaIso, isoParaData } from "@/lib/data-iso";
-import { EXPEDIENTE, PASSO, emHora, emMinutos } from "@/lib/horario-de-sala";
-import { nomeCurto } from "@/lib/nome-curto";
 import {
+  EXPEDIENTE,
+  PASSO,
+  emHora,
+  emMinutos,
+  instanteDe,
+  podeAlterarReserva,
+} from "@/lib/horario-de-sala";
+import { nomeCurto } from "@/lib/nome-curto";
+import { nomeComparavel } from "@/lib/compromisso";
+import type { User } from "@/lib/fluxo-types";
+import {
+  cancelarReservaDeSala,
+  editarReservaDeSala,
   listarAgendaDeSalas,
   listarSalasDeReuniao,
   reservarSalaDeReuniao,
@@ -44,9 +57,13 @@ import {
 
 const EVENTO = "fluxo:reserva-sala-open";
 
-/** Disparado depois que uma reserva entra no Agendador, com `{ dia }` no detalhe.
- *  Quem mostra reservas (o calendário, a agenda do dia) relê ao ouvir. */
-export const RESERVA_CRIADA = "fluxo:reserva-sala-criada";
+/** Disparado depois que uma reserva é criada, alterada ou cancelada no
+ *  Agendador, com `{ dia }` no detalhe. Quem mostra reservas (o calendário, a
+ *  agenda do dia) relê ao ouvir. */
+export const RESERVAS_MUDARAM = "fluxo:reservas-de-sala-mudaram";
+
+const avisarMudanca = (dia: string) =>
+  window.dispatchEvent(new CustomEvent(RESERVAS_MUDARAM, { detail: { dia } }));
 
 /** Disparado quando o modal fecha. A agenda do dia, que fica aberta por baixo,
  *  usa para voltar a responder ao Esc — ver `AgendaDoDia`. */
@@ -60,10 +77,32 @@ export interface EscolhaDeHorario {
   fim: string;
 }
 
-/** Abre o modal de onde for — o raio, a paleta de comandos, o calendário. */
-export function abrirReservaDeSala(dia?: string, escolha?: EscolhaDeHorario) {
+interface PedidoDeAbertura {
+  dia?: string;
+  escolha?: EscolhaDeHorario;
+  /** A reserva a alterar; só chega aqui se `podeAlterarReserva` deixou. */
+  editar?: ReservaDeSala;
+}
+
+/**
+ * Abre o modal de onde for — o raio, a paleta de comandos, o calendário.
+ *
+ * Com `existente` (o clique numa reserva que já existe, 09/12/2026): abre a
+ * alteração dela quando `podeAlterarReserva` deixa; senão, o dia dela, como
+ * sempre foi.
+ */
+export function abrirReservaDeSala(
+  dia?: string,
+  escolha?: EscolhaDeHorario,
+  existente?: ReservaDeSala,
+) {
   if (typeof window === "undefined") return;
-  window.dispatchEvent(new CustomEvent(EVENTO, { detail: { dia, escolha } }));
+  const editar = existente && podeAlterarReserva(existente) ? existente : undefined;
+  window.dispatchEvent(
+    new CustomEvent<PedidoDeAbertura>(EVENTO, {
+      detail: { dia: existente?.data ?? dia, escolha, editar },
+    }),
+  );
 }
 
 /** Altura de cada passo de 30 min na grade (o passo e o expediente vêm de
@@ -99,8 +138,18 @@ function mensagemDaFalha(e: unknown): string {
       return f.conflito
         ? `Já reservada das ${f.conflito.inicio} às ${f.conflito.fim} por ${nomeCurto(f.conflito.responsavel)}.`
         : "Alguém pegou a sala nesse horário.";
+    case "alterada_por_outro":
+      return "Outra tela mexeu nesta reserva agora mesmo. A tela foi atualizada: confira e tente de novo.";
     case "sem_acesso":
       return "Seu usuário não tem acesso ao Agendador. Fale com a TI — não dá para resolver por aqui.";
+    case "sem_permissao":
+      return "Só quem reservou (ou para quem a reserva é) pode alterar ou cancelar.";
+    case "encerrada":
+      return "Essa reunião já terminou e não dá mais para mexer nela.";
+    case "nao_encontrada":
+      return "Essa reserva não existe mais — pode ter sido cancelada por outra tela.";
+    case "nao_suportado":
+      return "O Agendador ainda não aceita alterar ou cancelar pelo CONECTA. Por enquanto, faça pelo Agendador.";
     case "credenciais":
       return "Sua sessão expirou. Entre novamente.";
     case "indisponivel":
@@ -124,12 +173,20 @@ function mensagemDaFalha(e: unknown): string {
  * transformado passa a ser relativo a ele — o modal abriria preso no canto.
  */
 export function ReservaDeSalaModal() {
-  const [pedido, setPedido] = useState<{ dia: string; escolha?: EscolhaDeHorario } | null>(null);
+  const [pedido, setPedido] = useState<{
+    dia: string;
+    escolha?: EscolhaDeHorario;
+    editar?: ReservaDeSala;
+  } | null>(null);
 
   useEffect(() => {
     const aoAbrir = (e: Event) => {
-      const detalhe = (e as CustomEvent<{ dia?: string; escolha?: EscolhaDeHorario }>).detail;
-      setPedido({ dia: detalhe?.dia ?? dataParaIso(new Date()), escolha: detalhe?.escolha });
+      const detalhe = (e as CustomEvent<PedidoDeAbertura>).detail;
+      setPedido({
+        dia: detalhe?.dia ?? dataParaIso(new Date()),
+        escolha: detalhe?.escolha,
+        editar: detalhe?.editar,
+      });
     };
     window.addEventListener(EVENTO, aoAbrir);
     return () => window.removeEventListener(EVENTO, aoAbrir);
@@ -148,6 +205,7 @@ export function ReservaDeSalaModal() {
           key="reserva-sala"
           diaInicial={pedido.dia}
           escolhaInicial={pedido.escolha}
+          reservaInicial={pedido.editar}
           aoFechar={fechar}
         />
       )}
@@ -164,13 +222,24 @@ export function ReservaDeSalaModal() {
 function ReservaAberta({
   diaInicial,
   escolhaInicial,
+  reservaInicial,
   aoFechar,
 }: {
   diaInicial: string;
   escolhaInicial?: EscolhaDeHorario;
+  reservaInicial?: ReservaDeSala;
   aoFechar: () => void;
 }) {
   const { users, currentUser } = useFluxo();
+
+  const outros = useMemo(
+    () => users.filter((u) => u.id !== currentUser.id),
+    [users, currentUser.id],
+  );
+  /* A reserva a alterar vira formulário uma vez, na abertura. */
+  const [inicial] = useState(() =>
+    reservaInicial ? formularioDaReserva(reservaInicial, outros) : null,
+  );
 
   const [dia, setDia] = useState(diaInicial);
   const [salas, setSalas] = useState<SalaDeReuniao[]>([]);
@@ -179,14 +248,24 @@ function ReservaAberta({
   const [carregandoAgenda, setCarregandoAgenda] = useState(false);
   const [falhaGeral, setFalhaGeral] = useState<string | null>(null);
 
-  const [salaId, setSalaId] = useState<number | null>(escolhaInicial?.salaId ?? null);
-  const [inicio, setInicio] = useState(escolhaInicial?.inicio ?? "");
-  const [fim, setFim] = useState(escolhaInicial?.fim ?? "");
-  const [motivo, setMotivo] = useState("");
-  const [paraQuem, setParaQuem] = useState("");
-  const [participantes, setParticipantes] = useState<string[]>([]);
+  /* Alterando (09/12/2026): a reserva como o Agendador a tem, para saber o que
+     mudou e mandar só isso. `null` é reserva nova. */
+  const [editando, setEditando] = useState<ReservaDeSala | null>(reservaInicial ?? null);
+  /** O "Para quem" com que a alteração abriu: só vai ao Agendador se mudar. */
+  const [paraInicial, setParaInicial] = useState(inicial?.paraQuem ?? "");
+  const [confirmandoCancelar, setConfirmandoCancelar] = useState(false);
+
+  const [salaId, setSalaId] = useState<number | null>(
+    inicial?.salaId ?? escolhaInicial?.salaId ?? null,
+  );
+  const [inicio, setInicio] = useState(inicial?.inicio ?? escolhaInicial?.inicio ?? "");
+  const [fim, setFim] = useState(inicial?.fim ?? escolhaInicial?.fim ?? "");
+  const [motivo, setMotivo] = useState(inicial?.motivo ?? "");
+  const [paraQuem, setParaQuem] = useState(inicial?.paraQuem ?? "");
+  const [participantes, setParticipantes] = useState<string[]>(inicial?.participantes ?? []);
   const [buscaPessoa, setBuscaPessoa] = useState("");
-  const [enviando, setEnviando] = useState(false);
+  /** O que está gravando agora; enquanto isso, nada mais sai e o Esc não fecha. */
+  const [enviando, setEnviando] = useState<"gravar" | "cancelar" | null>(null);
 
   /* Esc fecha — menos enquanto grava, que é quando fechar deixaria a pessoa
      sem saber se a reserva entrou ou não. */
@@ -195,11 +274,13 @@ function ReservaAberta({
       if (e.key !== "Escape" || enviando) return;
       e.preventDefault();
       e.stopPropagation();
-      aoFechar();
+      // Com a pergunta do cancelamento aberta, o Esc desiste só dela.
+      if (confirmandoCancelar) setConfirmandoCancelar(false);
+      else aoFechar();
     };
     window.addEventListener("keydown", aoTeclar, true);
     return () => window.removeEventListener("keydown", aoTeclar, true);
-  }, [enviando, aoFechar]);
+  }, [enviando, confirmandoCancelar, aoFechar]);
 
   useEffect(() => {
     let vivo = true;
@@ -255,11 +336,30 @@ function ReservaAberta({
     return out;
   }, [janela]);
 
+  /* Alterando, a própria reserva sai da conta: senão ela "ocuparia" o horário
+     dela mesma, e mover 14:00–15:00 para 14:30–15:30 daria choque com ela. Sai
+     também da grade — quem a mostra, no horário novo, é a seleção tracejada. */
+  const outrasReservas = useMemo(
+    () => (editando ? reservas.filter((r) => r.id !== editando.id) : reservas),
+    [reservas, editando],
+  );
+
   const ocupado = useCallback(
     (sid: number, de: number, ate: number) =>
-      reservas.some((r) => r.sala_id === sid && emMinutos(r.inicio) < ate && de < emMinutos(r.fim)),
-    [reservas],
+      outrasReservas.some(
+        (r) => r.sala_id === sid && emMinutos(r.inicio) < ate && de < emMinutos(r.fim),
+      ),
+    [outrasReservas],
   );
+
+  /* Reunião em andamento (regra do Agendador, 09/12/2026): o término, a sala e
+     os dados mudam; o dia e o início, não — lá isso volta 400. A tela trava
+     antes, para a pessoa não montar uma alteração que vai ser recusada. */
+  const jaComecou = useMemo(() => {
+    if (!editando) return false;
+    const de = instanteDe(editando.data, editando.inicio);
+    return de !== null && de <= Date.now();
+  }, [editando]);
 
   /* Clicar na grade é o caminho principal de escolher horário — os campos de
      hora existem para ajuste fino, não para descobrir o que está livre.
@@ -269,6 +369,18 @@ function ReservaAberta({
      montar pela grade um horário que o Agendador vai recusar. */
   const clicarSlot = (sid: number, minuto: number) => {
     if (ocupado(sid, minuto, minuto + PASSO)) return;
+    if (editando && jaComecou) {
+      /* Em andamento, o início fica onde está: o clique escolhe só o novo
+         término — e, noutra coluna, a sala nova —, desde que o trecho inteiro,
+         do início ao término, esteja livre lá. */
+      const de = emMinutos(editando.inicio);
+      const novoFim = minuto + PASSO;
+      if (dia !== editando.data || novoFim <= de || ocupado(sid, de, novoFim)) return;
+      setSalaId(sid);
+      setInicio(editando.inicio);
+      setFim(emHora(novoFim));
+      return;
+    }
     const estendendo = sid === salaId && inicio && fim && minuto >= emMinutos(inicio);
     if (!estendendo) {
       setSalaId(sid);
@@ -288,26 +400,61 @@ function ReservaAberta({
      grade: dá para digitar 14:00–15:00 em cima de uma reserva existente. */
   const choque = useMemo(() => {
     if (!escolhaCompleta || salaId === null) return undefined;
-    return reservas.find(
+    return outrasReservas.find(
       (r) =>
         r.sala_id === salaId &&
         emMinutos(r.inicio) < emMinutos(fim) &&
         emMinutos(inicio) < emMinutos(r.fim),
     );
-  }, [escolhaCompleta, salaId, reservas, inicio, fim]);
+  }, [escolhaCompleta, salaId, outrasReservas, inicio, fim]);
 
+  /* Reserva nova não começa no passado. Alterando, a regra afrouxa num ponto:
+     uma reunião em andamento pode ganhar mais tempo ou trocar de sala sem
+     mexer no início, que já passou. O que nunca vale é terminar no passado. */
   const noPassado = useMemo(() => {
     if (!escolhaCompleta) return false;
-    const quando = isoParaData(dia);
-    if (!quando) return false;
-    quando.setMinutes(emMinutos(inicio));
-    return quando.getTime() < Date.now();
-  }, [escolhaCompleta, dia, inicio]);
+    const de = instanteDe(dia, inicio);
+    const ate = instanteDe(dia, fim);
+    if (de === null || ate === null) return false;
+    if (ate <= Date.now()) return true;
+    const inicioMudou = !editando || dia !== editando.data || inicio !== editando.inicio;
+    return inicioMudou && de < Date.now();
+  }, [escolhaCompleta, dia, inicio, fim, editando]);
 
-  const outros = useMemo(
-    () => users.filter((u) => u.id !== currentUser.id),
-    [users, currentUser.id],
-  );
+  /** Em andamento, com o dia ou o início mexidos — o que o Agendador recusa. */
+  const inicioTravado =
+    !!editando && jaComecou && (dia !== editando.data || inicio !== editando.inicio);
+
+  /* O que mudou na reserva que está sendo alterada — só isso vai ao Agendador.
+     Um convidado fora da lista do CONECTA continua em `participantes` sem
+     aparecer na tela, e volta como estava; o "Para quem" só vai se mexido. */
+  const mudanca = useMemo(() => {
+    if (!editando) return null;
+    const m: {
+      janela?: { data: string; inicio: string; fim: string };
+      salaId?: number;
+      motivo?: string;
+      participantesIam?: number[];
+      para?: { iamId: number | null; nome: string };
+    } = {};
+    if (dia !== editando.data || inicio !== editando.inicio || fim !== editando.fim) {
+      m.janela = { data: dia, inicio, fim };
+    }
+    if (salaId !== null && salaId !== editando.sala_id) m.salaId = salaId;
+    if (motivo.trim() !== (editando.motivo ?? "").trim()) m.motivo = motivo.trim();
+    const comoEstava = (editando.participantes_iam ?? []).map(String).sort().join(",");
+    if ([...participantes].sort().join(",") !== comoEstava) {
+      m.participantesIam = participantes.map(Number).filter((n) => Number.isInteger(n) && n > 0);
+    }
+    if (paraQuem !== paraInicial) {
+      const alvo = outros.find((u) => u.id === paraQuem);
+      const id = alvo ? Number(alvo.id) : Number.NaN;
+      m.para = { iamId: Number.isInteger(id) ? id : null, nome: alvo?.name ?? "" };
+    }
+    return m;
+  }, [editando, dia, inicio, fim, salaId, motivo, participantes, paraQuem, paraInicial, outros]);
+
+  const nadaMudou = mudanca !== null && Object.keys(mudanca).length === 0;
 
   const convidaveis = useMemo(() => {
     const q = buscaPessoa.trim().toLowerCase();
@@ -327,17 +474,157 @@ function ReservaAberta({
 
   const impedimento = !escolhaCompleta
     ? "Escolha um horário na grade ao lado."
-    : choque
-      ? `Esse horário bate com "${choque.motivo}", das ${choque.inicio} às ${choque.fim}.`
-      : noPassado
-        ? "Esse horário já passou."
-        : !motivo.trim()
-          ? "Escreva o motivo da reunião."
-          : null;
+    : inicioTravado
+      ? `A reunião já começou: o início fica ${diaCurto(editando.data)} às ${editando.inicio}. Dá para mudar o término, a sala e os dados.`
+      : choque
+        ? `Esse horário bate com "${choque.motivo}", das ${choque.inicio} às ${choque.fim}.`
+        : noPassado
+          ? "Esse horário já passou."
+          : !motivo.trim()
+            ? "Escreva o motivo da reunião."
+            : nadaMudou
+              ? "Mude o horário, a sala ou os dados para salvar."
+              : null;
+
+  /** Volta o formulário para reserva nova, mantendo a sala escolhida. */
+  const limparFormulario = () => {
+    setMotivo("");
+    setParticipantes([]);
+    setParaQuem("");
+    setInicio("");
+    setFim("");
+  };
+
+  /** Clicar numa reserva sua, na grade, passa a alterá-la. */
+  const comecarAlteracao = (r: ReservaDeSala) => {
+    const f = formularioDaReserva(r, outros);
+    setEditando(r);
+    setParaInicial(f.paraQuem);
+    setConfirmandoCancelar(false);
+    setSalaId(f.salaId);
+    setInicio(f.inicio);
+    setFim(f.fim);
+    setMotivo(f.motivo);
+    setParaQuem(f.paraQuem);
+    setParticipantes(f.participantes);
+    setDia(r.data);
+  };
+
+  const sairDaAlteracao = () => {
+    setEditando(null);
+    setParaInicial("");
+    setConfirmandoCancelar(false);
+    limparFormulario();
+  };
+
+  /* Silêncio aqui seria o pior desfecho: a pessoa sai achando que convidou
+     alguém que nunca vai ser avisado. */
+  const avisarConvidadosDeFora = (ignorados: number[]) => {
+    if (ignorados.length === 0) return;
+    const nomes = ignorados
+      .map((id) => users.find((u) => u.id === String(id))?.name)
+      .filter(Boolean)
+      .map((n) => nomeCurto(n as string));
+    toast.warning("Alguns convidados ficaram de fora", {
+      description: `${nomes.join(", ") || "Sem cadastro no Agendador"} — avise por outro caminho.`,
+    });
+  };
+
+  /**
+   * Outra tela mexeu na reserva enquanto esta alterava (409
+   * `alterada_por_outro`). A alteração recomeça da reserva como ela está AGORA,
+   * e não do formulário: reenviar o que a tela tinha desfaria, em silêncio, o
+   * que a outra tela acabou de gravar. Se ela sumiu deste dia ou deixou de ser
+   * da pessoa, a alteração acaba.
+   */
+  const recomecarComoEsta = async (antiga: ReservaDeSala) => {
+    try {
+      const r = await listarAgendaDeSalas({ data: { data: antiga.data } });
+      if (dia === antiga.data) setReservas(r.reservas);
+      const atual = r.reservas.find((x) => x.id === antiga.id);
+      if (atual && podeAlterarReserva(atual)) {
+        comecarAlteracao(atual); // volta ao dia dela, e trocar o dia relê a grade
+        return;
+      }
+      sairDaAlteracao();
+      if (dia !== antiga.data) await recarregarAgenda();
+    } catch {
+      sairDaAlteracao();
+      await recarregarAgenda();
+    }
+  };
+
+  /** Erro de criar, alterar ou cancelar: o que a pessoa lê e o que a tela relê. */
+  const tratarFalha = async (e: unknown, titulo: string) => {
+    const f = lerFalha(e);
+    toast.error(titulo, { description: mensagemDaFalha(e) });
+    if (f.motivo === "alterada_por_outro" && editando) {
+      await recomecarComoEsta(editando);
+      return;
+    }
+    /* Alterando, estes três dizem que a reserva não é mais o que a tela pensa —
+       sumiu, acabou ou não é da pessoa. Insistir não resolve: sai da alteração
+       e relê, que traz o `pode_editar` de agora. */
+    const reservaMudou =
+      f.motivo === "nao_encontrada" || f.motivo === "encerrada" || f.motivo === "sem_permissao";
+    if (editando && reservaMudou) sairDaAlteracao();
+    /* Conflito quer dizer que a agenda desta tela está velha: alguém pegou a
+       sala enquanto o formulário estava aberto. Reler é o que faz o bloco novo
+       aparecer na grade, em vez de deixar a pessoa tentando de novo no mesmo
+       horário. */
+    if (f.motivo === "conflito" || reservaMudou) await recarregarAgenda();
+  };
+
+  const salvarAlteracao = async (r: ReservaDeSala) => {
+    if (!mudanca) return;
+    setEnviando("gravar");
+    try {
+      const res = await editarReservaDeSala({ data: { id: r.id, ...mudanca } });
+      /* A confirmação sai do que a tela mandou, e não da resposta: a reserva
+         já foi gravada, e uma resposta sem o objeto `reserva` não pode virar
+         "Não foi possível alterar". */
+      const nomeDaSala = salas.find((s) => s.id === salaId)?.nome ?? r.sala;
+      toast.success("Reserva alterada", {
+        description: `${nomeDaSala} · ${diaPorExtenso(dia)} · ${inicio} às ${fim}`,
+      });
+      avisarMudanca(dia);
+      if (dia !== r.data) avisarMudanca(r.data);
+      avisarConvidadosDeFora(res.participantesIgnorados);
+      sairDaAlteracao();
+      await recarregarAgenda();
+    } catch (e) {
+      await tratarFalha(e, "Não foi possível alterar");
+    } finally {
+      setEnviando(null);
+    }
+  };
+
+  const cancelar = async () => {
+    if (!editando || enviando) return;
+    const r = editando;
+    setEnviando("cancelar");
+    try {
+      await cancelarReservaDeSala({ data: { id: r.id } });
+      toast.success("Reserva cancelada", {
+        description: `${r.sala} · ${diaPorExtenso(r.data)} · ${r.inicio} às ${r.fim}`,
+      });
+      avisarMudanca(r.data);
+      sairDaAlteracao();
+      await recarregarAgenda();
+    } catch (e) {
+      await tratarFalha(e, "Não foi possível cancelar");
+    } finally {
+      setEnviando(null);
+    }
+  };
 
   const enviar = async () => {
     if (impedimento || salaId === null || enviando) return;
-    setEnviando(true);
+    if (editando) {
+      await salvarAlteracao(editando);
+      return;
+    }
+    setEnviando("gravar");
     try {
       const alvo = paraQuem ? outros.find((u) => u.id === paraQuem) : undefined;
       /* Os DOIS campos de "para quem": o Agendador prefere o id (e daí tira o
@@ -361,39 +648,19 @@ function ReservaAberta({
       toast.success(`${r.reserva.sala} reservada`, {
         description: `${diaPorExtenso(dia)} · ${inicio} às ${fim}`,
       });
-      window.dispatchEvent(new CustomEvent(RESERVA_CRIADA, { detail: { dia } }));
+      avisarMudanca(dia);
+      avisarConvidadosDeFora(r.participantesIgnorados);
 
-      if (r.participantesIgnorados.length > 0) {
-        /* Silêncio aqui seria o pior desfecho: a pessoa sai achando que
-           convidou alguém que nunca vai ser avisado. */
-        const nomes = r.participantesIgnorados
-          .map((id) => users.find((u) => u.id === String(id))?.name)
-          .filter(Boolean)
-          .map((n) => nomeCurto(n as string));
-        toast.warning("Alguns convidados ficaram de fora", {
-          description: `${nomes.join(", ") || "Sem cadastro no Agendador"} — avise por outro caminho.`,
-        });
-      }
-
-      setMotivo("");
-      setParticipantes([]);
-      setParaQuem("");
-      /* O horário sai junto, e não é detalhe: mantido, ele vira um choque com a
-         reserva que ACABOU de ser criada, e o painel passa a avisar a pessoa
-         contra ela mesma — "esse horário bate com Revisão do orçamento". */
-      setInicio("");
-      setFim("");
+      /* O horário sai junto com o resto, e não é detalhe: mantido, ele vira um
+         choque com a reserva que ACABOU de ser criada, e o painel passa a
+         avisar a pessoa contra ela mesma — "esse horário bate com Revisão do
+         orçamento". */
+      limparFormulario();
       await recarregarAgenda();
     } catch (e) {
-      const f = lerFalha(e);
-      toast.error("Não foi possível reservar", { description: mensagemDaFalha(e) });
-      /* Conflito quer dizer que a agenda desta tela está velha: alguém pegou a
-         sala enquanto o formulário estava aberto. Reler é o que faz o bloco
-         novo aparecer na grade, em vez de deixar a pessoa tentando de novo no
-         mesmo horário. */
-      if (f.motivo === "conflito") await recarregarAgenda();
+      await tratarFalha(e, "Não foi possível reservar");
     } finally {
-      setEnviando(false);
+      setEnviando(null);
     }
   };
 
@@ -401,7 +668,7 @@ function ReservaAberta({
     <motion.div
       role="dialog"
       aria-modal="true"
-      aria-label="Reservar sala de reunião"
+      aria-label={editando ? "Alterar reserva de sala" : "Reservar sala de reunião"}
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
@@ -424,9 +691,15 @@ function ReservaAberta({
       >
         {/* Cabeçalho: o que é, que dia, e o botão de sair */}
         <div className="flex flex-wrap items-center gap-2 border-b border-border bg-secondary/50 px-4 py-2.5">
-          <DoorOpen className="h-4 w-4 shrink-0 text-primary" />
+          {editando ? (
+            <Pencil className="h-4 w-4 shrink-0 text-primary" />
+          ) : (
+            <DoorOpen className="h-4 w-4 shrink-0 text-primary" />
+          )}
           <div className="min-w-0">
-            <div className="text-sm font-semibold">Reservar sala de reunião</div>
+            <div className="text-sm font-semibold">
+              {editando ? "Alterar reserva de sala" : "Reservar sala de reunião"}
+            </div>
             {/* `first-letter:uppercase`, e não `capitalize`: em português só a
                 primeira letra sobe. O `capitalize` escrevia "Sexta-Feira, 18 De
                 Setembro De 2026". */}
@@ -531,12 +804,13 @@ function ReservaAberta({
                       sala={sala}
                       marcas={marcas}
                       janela={janela}
-                      reservas={reservas.filter((r) => r.sala_id === sala.id)}
+                      reservas={outrasReservas.filter((r) => r.sala_id === sala.id)}
                       selecionada={salaId === sala.id && escolhaCompleta}
                       inicio={inicio}
                       fim={fim}
                       ocupado={ocupado}
                       aoClicar={(minuto) => clicarSlot(sala.id, minuto)}
+                      aoAlterar={enviando ? undefined : comecarAlteracao}
                     />
                   ))}
                 </div>
@@ -546,6 +820,36 @@ function ReservaAberta({
 
           {/* Formulário */}
           <aside className="w-full shrink-0 space-y-3 p-4 lg:w-[340px]">
+            {/* Alterando: qual reserva, como ela está no Agendador, e a saída
+                para voltar a reservar outro horário. */}
+            {editando && (
+              <div className="rounded-lg border border-primary/30 bg-primary/5 px-3 py-2">
+                <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-primary">
+                  <Pencil className="h-3 w-3" /> Alterando a reserva
+                </div>
+                <div className="mt-1 truncate text-sm font-medium">
+                  {editando.motivo || "Reunião"}
+                </div>
+                <div className="truncate text-[11px] text-muted-foreground">
+                  Como está: {editando.sala} · {diaCurto(editando.data)} · {editando.inicio}–
+                  {editando.fim}
+                </div>
+                {jaComecou && (
+                  <div className="mt-1 text-[11px] text-muted-foreground">
+                    Em andamento: dá para mudar o término, a sala e os dados — o início, não.
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={sairDaAlteracao}
+                  disabled={!!enviando}
+                  className="mt-1.5 text-[11px] font-medium text-primary hover:underline disabled:opacity-50"
+                >
+                  Fazer uma reserva nova em vez disso
+                </button>
+              </div>
+            )}
+
             <div>
               <Rotulo>Sala</Rotulo>
               <select
@@ -571,7 +875,9 @@ function ReservaAberta({
                   step={60 * PASSO}
                   value={inicio}
                   onChange={(e) => setInicio(e.target.value)}
-                  className="input mt-1 w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm outline-none"
+                  disabled={jaComecou}
+                  title={jaComecou ? "A reunião já começou: o início não muda." : undefined}
+                  className="input mt-1 w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm outline-none disabled:cursor-not-allowed disabled:opacity-60"
                 />
               </div>
               <div>
@@ -678,16 +984,70 @@ function ReservaAberta({
 
             <button
               onClick={() => void enviar()}
-              disabled={!!impedimento || enviando}
+              disabled={!!impedimento || !!enviando}
               className="flex w-full items-center justify-center gap-2 rounded-md bg-primary py-2 text-sm font-semibold text-primary-foreground shadow-sm transition-[filter,opacity] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {enviando ? (
+              {enviando === "gravar" ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
+              ) : editando ? (
+                <Pencil className="h-4 w-4" />
               ) : (
                 <DoorOpen className="h-4 w-4" />
               )}
-              {enviando ? "Reservando…" : "Reservar"}
+              {editando
+                ? enviando === "gravar"
+                  ? "Salvando…"
+                  : "Salvar alterações"
+                : enviando === "gravar"
+                  ? "Reservando…"
+                  : "Reservar"}
             </button>
+
+            {/* Cancelar pede confirmação na própria tela: é a única ação daqui
+                que não se desfaz — a sala volta a ficar livre e outra pessoa
+                pode pegá-la no minuto seguinte. */}
+            {editando &&
+              (confirmandoCancelar ? (
+                <div className="rounded-md border border-destructive/40 bg-destructive/5 p-2.5">
+                  <p className="text-[11px] text-foreground">
+                    Cancelar <strong>{editando.motivo || "a reunião"}</strong> na {editando.sala},{" "}
+                    {diaCurto(editando.data)}, das {editando.inicio} às {editando.fim}? A sala fica
+                    livre para outras pessoas.
+                  </p>
+                  <div className="mt-2 flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void cancelar()}
+                      disabled={!!enviando}
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded-md bg-destructive py-1.5 text-xs font-semibold text-destructive-foreground transition hover:brightness-110 disabled:opacity-50"
+                    >
+                      {enviando === "cancelar" ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="h-3.5 w-3.5" />
+                      )}
+                      {enviando === "cancelar" ? "Cancelando…" : "Sim, cancelar"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmandoCancelar(false)}
+                      disabled={!!enviando}
+                      className="flex-1 rounded-md border border-border py-1.5 text-xs font-medium transition hover:bg-secondary disabled:opacity-50"
+                    >
+                      Voltar
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmandoCancelar(true)}
+                  disabled={!!enviando}
+                  className="flex w-full items-center justify-center gap-2 rounded-md border border-destructive/40 py-1.5 text-xs font-semibold text-destructive transition hover:bg-destructive/10 disabled:opacity-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Cancelar a reserva
+                </button>
+              ))}
           </aside>
         </div>
       </motion.div>
@@ -716,6 +1076,50 @@ function diaPorExtenso(iso: string) {
   });
 }
 
+/** "qui., 10/12" — para caber numa linha do formulário. */
+function diaCurto(iso: string) {
+  const d = isoParaData(iso);
+  if (!d) return iso;
+  return d.toLocaleDateString("pt-BR", { weekday: "short", day: "2-digit", month: "2-digit" });
+}
+
+interface Formulario {
+  salaId: number;
+  inicio: string;
+  fim: string;
+  motivo: string;
+  /** Id do colega no CONECTA; "" é "Para mim". */
+  paraQuem: string;
+  participantes: string[];
+}
+
+/**
+ * A reserva do Agendador como o formulário a mostra.
+ *
+ * O "Para quem" vem pelo id da IAM; sem ele, pelo nome — os dois sistemas
+ * leem o cadastro da mesma IAM, então o nome é o mesmo dos dois lados. Quem
+ * não está na lista do CONECTA (ou é a própria pessoa) vira "Para mim" na tela,
+ * mas isso não vai ao Agendador: o "Para quem" só é mandado se for mexido.
+ */
+function formularioDaReserva(r: ReservaDeSala, outros: User[]): Formulario {
+  let paraQuem = "";
+  if (r.para_iam_id) {
+    const id = String(r.para_iam_id);
+    if (outros.some((u) => u.id === id)) paraQuem = id;
+  } else if (r.para_nome) {
+    const alvo = nomeComparavel(r.para_nome);
+    paraQuem = outros.find((u) => nomeComparavel(u.name) === alvo)?.id ?? "";
+  }
+  return {
+    salaId: r.sala_id,
+    inicio: r.inicio,
+    fim: r.fim,
+    motivo: r.motivo ?? "",
+    paraQuem,
+    participantes: (r.participantes_iam ?? []).map(String),
+  };
+}
+
 /**
  * Uma coluna da grade: os slots livres no fundo, as reservas por cima.
  *
@@ -734,6 +1138,7 @@ function ColunaDaSala({
   fim,
   ocupado,
   aoClicar,
+  aoAlterar,
 }: {
   sala: SalaDeReuniao;
   marcas: number[];
@@ -744,6 +1149,8 @@ function ColunaDaSala({
   fim: string;
   ocupado: (sid: number, de: number, ate: number) => boolean;
   aoClicar: (minuto: number) => void;
+  /** Clique numa reserva que a pessoa pode alterar; `undefined` enquanto grava. */
+  aoAlterar?: (r: ReservaDeSala) => void;
 }) {
   const topo = (min: number) => ((min - janela.de) / PASSO) * ALTURA_PASSO;
 
@@ -779,17 +1186,43 @@ function ColunaDaSala({
         {reservas.map((r) => {
           const de = Math.max(emMinutos(r.inicio), janela.de);
           const ate = Math.min(emMinutos(r.fim), janela.ate);
-          return (
-            <div
-              key={r.id}
-              style={{ top: topo(de), height: Math.max(ALTURA_PASSO / 2, topo(ate) - topo(de)) }}
-              title={`${r.inicio}–${r.fim} · ${r.motivo} · ${r.responsavel}`}
-              className="absolute inset-x-1 overflow-hidden rounded-md border border-primary/40 bg-primary/15 px-1.5 py-0.5 text-[10px] leading-tight"
-            >
+          const estilo = {
+            top: topo(de),
+            height: Math.max(ALTURA_PASSO / 2, topo(ate) - topo(de)),
+          };
+          const dica = `${r.inicio}–${r.fim} · ${r.motivo} · ${r.responsavel}`;
+          const conteudo = (
+            <>
               <div className="truncate font-semibold text-foreground">{r.motivo}</div>
               <div className="truncate text-muted-foreground">
                 {r.inicio}–{r.fim} · {nomeCurto(r.para_nome || r.responsavel)}
               </div>
+            </>
+          );
+          /* A reserva da pessoa vira botão — é por ela que se altera sem sair
+             do modal. A dos outros continua só informando. */
+          if (aoAlterar && podeAlterarReserva(r)) {
+            return (
+              <button
+                key={r.id}
+                type="button"
+                onClick={() => aoAlterar(r)}
+                style={estilo}
+                title={`${dica} · clique para alterar ou cancelar`}
+                className="absolute inset-x-1 overflow-hidden rounded-md border border-primary/60 bg-primary/20 px-1.5 py-0.5 text-left text-[10px] leading-tight transition-colors hover:bg-primary/30"
+              >
+                {conteudo}
+              </button>
+            );
+          }
+          return (
+            <div
+              key={r.id}
+              style={estilo}
+              title={dica}
+              className="absolute inset-x-1 overflow-hidden rounded-md border border-primary/40 bg-primary/15 px-1.5 py-0.5 text-[10px] leading-tight"
+            >
+              {conteudo}
             </div>
           );
         })}

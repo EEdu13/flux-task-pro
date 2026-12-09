@@ -42,7 +42,7 @@ import { TravaScroll } from "@/components/trava-scroll";
 import { UserAvatar } from "@/components/user-avatar";
 import { openTaskContext } from "@/components/task-context-menu";
 import {
-  RESERVA_CRIADA,
+  RESERVAS_MUDARAM,
   RESERVA_FECHADA,
   abrirReservaDeSala,
   type EscolhaDeHorario,
@@ -56,6 +56,7 @@ import {
   emHora,
   emMinutos,
   janelasLivres,
+  podeAlterarReserva,
   type Intervalo,
 } from "@/lib/horario-de-sala";
 import { nomeCurto } from "@/lib/nome-curto";
@@ -844,12 +845,12 @@ function AgendaAberta({
     const fechou = () => {
       reservandoRef.current = false;
     };
-    const criada = () => setVersaoReservas((v) => v + 1);
+    const mudaram = () => setVersaoReservas((v) => v + 1);
     window.addEventListener(RESERVA_FECHADA, fechou);
-    window.addEventListener(RESERVA_CRIADA, criada);
+    window.addEventListener(RESERVAS_MUDARAM, mudaram);
     return () => {
       window.removeEventListener(RESERVA_FECHADA, fechou);
-      window.removeEventListener(RESERVA_CRIADA, criada);
+      window.removeEventListener(RESERVAS_MUDARAM, mudaram);
     };
   }, []);
 
@@ -933,6 +934,11 @@ function AgendaAberta({
     },
     [dia],
   );
+  /* A reunião da pessoa, na linha do tempo, abre a alteração por cima. */
+  const alterarReserva = useCallback((r: ReservaDeSala) => {
+    reservandoRef.current = true;
+    abrirReservaDeSala(r.data, undefined, r);
+  }, []);
   const reservarJanela = useCallback(
     (salaId: number, janela: Intervalo) =>
       reservar({
@@ -1155,7 +1161,8 @@ function AgendaAberta({
               </div>
             ) : (
               <>
-                {(itens.length > 0 || (buscandoReservas && reservas === null)) && (
+                {(itens.length > 0 ||
+                  (reservas === null && (buscandoReservas || !!falhaReservas))) && (
                   <section>
                     <TituloDaSecao icone={Clock} contagem={itens.length}>
                       Com horário
@@ -1174,6 +1181,9 @@ function AgendaAberta({
                                 minutoAgora !== null &&
                                 item.inicio <= minutoAgora &&
                                 minutoAgora < item.fim
+                              }
+                              aoAlterar={
+                                podeAlterarReserva(item.r, agora) ? alterarReserva : undefined
                               }
                             />
                           ) : item.tipo === "compromisso" ? (
@@ -1209,6 +1219,17 @@ function AgendaAberta({
                         <li className="flex items-center gap-2 pl-14 text-[11px] text-muted-foreground">
                           <Loader2 className="h-3 w-3 animate-spin" /> Buscando as reuniões das
                           salas…
+                        </li>
+                      )}
+                      {/* Sem isto, o Agendador fora do ar deixava a coluna em
+                          branco num dia sem tarefas — nem "Dia livre", nem
+                          motivo. O aviso diz que falta uma parte do dia. */}
+                      {falhaReservas && reservas === null && (
+                        <li className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-[11px]">
+                          <TriangleAlert className="mt-px h-3 w-3 shrink-0 text-warning" />
+                          <span>
+                            {falhaReservas} As reuniões das salas não aparecem nesta lista.
+                          </span>
                         </li>
                       )}
                     </ol>
@@ -1645,48 +1666,69 @@ function HoraNaRegua({ children }: { children: ReactNode }) {
 /**
  * Reunião numa sala.
  *
- * Não abre nada ao clicar, de propósito: o Fluxo não edita nem cancela reserva
- * (quem guarda é o Agendador), e um cartão clicável que não leva a lugar nenhum
- * útil é pior que um que só informa.
+ * Só abre algo ao clicar quando a pessoa pode alterar a reserva (09/12/2026):
+ * aí abre a alteração, por cima da agenda. A reserva dos outros continua só
+ * informando — um cartão clicável que não leva a lugar nenhum útil é pior que
+ * um que só informa.
  */
 const CartaoDaReserva = memo(function CartaoDaReserva({
   r,
   minha,
   acontecendo,
+  aoAlterar,
 }: {
   r: ReservaDeSala;
   minha: boolean;
   acontecendo: boolean;
+  /** Presente só quando o Agendador deixa alterar esta reserva agora. */
+  aoAlterar?: (r: ReservaDeSala) => void;
 }) {
   const minutos = emMinutos(r.fim) - emMinutos(r.inicio);
+  const dica = `${r.sala} · ${r.inicio}–${r.fim} · ${r.motivo} · ${r.responsavel}`;
+  const classe =
+    "min-w-0 flex-1 rounded-lg border border-l-[3px] border-primary/25 border-l-primary bg-primary/5 px-3 py-2";
+  const conteudo = (
+    <>
+      <div className="flex items-center gap-2 text-[11px]">
+        <DoorOpen className="h-3.5 w-3.5 shrink-0 text-primary" />
+        <span className="font-semibold tabular-nums">
+          {r.inicio}–{r.fim}
+        </span>
+        <span className="text-muted-foreground">{duracaoPorExtenso(minutos)}</span>
+        {acontecendo && (
+          <span className="inline-flex items-center gap-1 rounded-full bg-destructive/10 px-1.5 py-px text-[10px] font-semibold text-destructive">
+            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-destructive" />
+            Agora
+          </span>
+        )}
+        <span className="ml-auto shrink-0 rounded-full bg-primary/15 px-2 py-0.5 text-[10px] font-semibold text-primary">
+          {r.sala}
+        </span>
+      </div>
+      <div className="mt-1 truncate text-sm font-medium">{r.motivo || "Reunião"}</div>
+      <div className="mt-0.5 truncate text-[11px] text-muted-foreground">
+        {minha ? "Você reservou" : `Reservada por ${nomeCurto(r.responsavel || "—")}`}
+        {aoAlterar && " · clique para alterar"}
+      </div>
+    </>
+  );
   return (
     <div className="flex gap-2">
       <HoraNaRegua>{r.inicio}</HoraNaRegua>
-      <div
-        className="min-w-0 flex-1 rounded-lg border border-l-[3px] border-primary/25 border-l-primary bg-primary/5 px-3 py-2"
-        title={`${r.sala} · ${r.inicio}–${r.fim} · ${r.motivo} · ${r.responsavel}`}
-      >
-        <div className="flex items-center gap-2 text-[11px]">
-          <DoorOpen className="h-3.5 w-3.5 shrink-0 text-primary" />
-          <span className="font-semibold tabular-nums">
-            {r.inicio}–{r.fim}
-          </span>
-          <span className="text-muted-foreground">{duracaoPorExtenso(minutos)}</span>
-          {acontecendo && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-destructive/10 px-1.5 py-px text-[10px] font-semibold text-destructive">
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-destructive" />
-              Agora
-            </span>
-          )}
-          <span className="ml-auto shrink-0 rounded-full bg-primary/15 px-2 py-0.5 text-[10px] font-semibold text-primary">
-            {r.sala}
-          </span>
+      {aoAlterar ? (
+        <button
+          type="button"
+          onClick={() => aoAlterar(r)}
+          title={`${dica} · clique para alterar ou cancelar`}
+          className={`${classe} text-left transition-colors hover:bg-primary/10 active:transform-none active:bg-primary/15`}
+        >
+          {conteudo}
+        </button>
+      ) : (
+        <div className={classe} title={dica}>
+          {conteudo}
         </div>
-        <div className="mt-1 truncate text-sm font-medium">{r.motivo || "Reunião"}</div>
-        <div className="mt-0.5 truncate text-[11px] text-muted-foreground">
-          {minha ? "Você reservou" : `Reservada por ${nomeCurto(r.responsavel || "—")}`}
-        </div>
-      </div>
+      )}
     </div>
   );
 });
