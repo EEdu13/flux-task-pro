@@ -1,5 +1,6 @@
 import { baixarXlsx } from "@/lib/baixar-arquivo";
 import type { Celula } from "@/lib/planilha-xlsx";
+import type { TarefaParaPlanilha } from "@/lib/tarefas.functions";
 import {
   freqLabels,
   priorityLabels,
@@ -32,6 +33,26 @@ export async function exportarMinhasTarefasXlsx(nomeDaPessoa: string): Promise<n
   const setor = (id: string | null) => sectors.find((s) => s.id === id)?.name ?? id ?? "";
   const minutos = (seg: number) => Math.round(seg / 60);
 
+  /* Coluna "Comentários" (09/12/2026): todos os da tarefa numa célula, um por
+     linha, do mais antigo ao mais novo — "09/12/2026 14:32 — Fulano: texto".
+     Comentário só com anexo (recado de voz, gravação de tela) não tem texto.
+     O Excel não abre célula com mais de 32.767 caracteres: passou disso, corta
+     e avisa na própria célula. */
+  const LIMITE_DA_CELULA = 32_767;
+  const quando = (iso: string) => {
+    const d = new Date(iso);
+    return `${d.toLocaleDateString("pt-BR")} ${d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`;
+  };
+  const comentarios = (lista: TarefaParaPlanilha["comentarios"]) => {
+    const texto = lista
+      .map((c) => `${quando(c.em)} — ${c.autor ?? "(sem nome)"}: ${c.texto.trim() || "(anexo)"}`)
+      .join("\n");
+    if (texto.length <= LIMITE_DA_CELULA) return texto;
+    const aviso =
+      "\n… (cortado: o Excel aceita até 32.767 caracteres por célula; o resto está na tarefa)";
+    return texto.slice(0, LIMITE_DA_CELULA - aviso.length) + aviso;
+  };
+
   const linhas: Celula[][] = [
     [
       "Título",
@@ -55,6 +76,7 @@ export async function exportarMinhasTarefasXlsx(nomeDaPessoa: string): Promise<n
       "Checklist",
       "Etiquetas",
       "Descrição",
+      "Comentários",
     ],
     ...tarefas.map((t) => [
       t.titulo,
@@ -78,6 +100,7 @@ export async function exportarMinhasTarefasXlsx(nomeDaPessoa: string): Promise<n
       t.passos ? `${t.passosFeitos}/${t.passos}` : "",
       t.etiquetas ?? "",
       t.descricao ?? "",
+      comentarios(t.comentarios),
     ]),
   ];
 

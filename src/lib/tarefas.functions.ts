@@ -1618,6 +1618,8 @@ export type TarefaParaPlanilha = {
   etiquetas: string | null;
   passos: number;
   passosFeitos: number;
+  /** Do mais antigo ao mais novo, como no painel da tarefa. `em` em ISO. */
+  comentarios: { autor: string | null; em: string; texto: string }[];
 };
 
 /**
@@ -1626,37 +1628,70 @@ export type TarefaParaPlanilha = {
  * entram as ARQUIVADAS também — é o histórico inteiro de quem quer ver tudo o
  * que fez. Só as minhas (`responsavel_id = eu`), e só quando a pessoa clica:
  * uma consulta por clique, com teto de 20 mil linhas.
+ *
+ * Os comentários (09/12/2026) vêm numa segunda consulta, ao mesmo tempo que a
+ * primeira, e são distribuídos pelo id da tarefa aqui — juntá-los no SQL com
+ * STRING_AGG obrigaria a formatar a data no servidor, fora do fuso de quem baixa.
  */
 export const exportarMinhasTarefas = createServerFn({ method: "POST" }).handler(
   comSessaoSemEntrada(async (eu): Promise<{ tarefas: TarefaParaPlanilha[] }> => {
     const { getPool, sql } = await import("@/integrations/db.server");
     const pool = await getPool();
-    const r = await pool
-      .request()
-      .input("eu", sql.Int, eu)
-      .query(
-        `SELECT TOP (20000) t.titulo, t.descricao, t.situacao, t.prioridade, t.frequencia,
-                t.recorrente, t.setor, pr.nome AS projeto, cr.nome AS criador, t.pontos,
-                t.prazo, CONVERT(CHAR(5), t.horario, 108) AS horario, t.criada_em,
-                t.concluida_em, CONVERT(CHAR(10), t.data_real_de_conclusao, 23) AS data_real,
-                t.arquivada_em, t.no_pack, t.minutos_estimados,
-                (SELECT SUM(s.segundos) FROM gestor.sessoes_de_tempo s
-                  WHERE s.tarefa_id = t.id AND s.pessoa_id = @eu) AS segundos,
-                (SELECT STRING_AGG(CAST(e.nome AS NVARCHAR(MAX)), N', ')
-                        WITHIN GROUP (ORDER BY e.nome)
-                   FROM gestor.tarefa_etiquetas te
-                   INNER LOOP JOIN gestor.etiquetas e ON e.id = te.etiqueta_id
-                  WHERE te.tarefa_id = t.id) AS etiquetas,
-                (SELECT COUNT(*) FROM gestor.itens_de_checklist i WHERE i.tarefa_id = t.id) AS passos,
-                (SELECT COUNT(*) FROM gestor.itens_de_checklist i
-                  WHERE i.tarefa_id = t.id AND i.feito = 1) AS passos_feitos
-           FROM gestor.tarefas t
-           LEFT JOIN gestor.projetos pr ON pr.id = t.projeto_id
-           LEFT JOIN gestor.perfis cr ON cr.pessoa_id = t.criado_por
-          WHERE t.responsavel_id = @eu AND t.criada_em <= SYSDATETIMEOFFSET()
-          ORDER BY t.criada_em DESC`,
-      );
+    const [r, rc] = await Promise.all([
+      pool
+        .request()
+        .input("eu", sql.Int, eu)
+        .query(
+          `SELECT TOP (20000) t.id, t.titulo, t.descricao, t.situacao, t.prioridade, t.frequencia,
+                  t.recorrente, t.setor, pr.nome AS projeto, cr.nome AS criador, t.pontos,
+                  t.prazo, CONVERT(CHAR(5), t.horario, 108) AS horario, t.criada_em,
+                  t.concluida_em, CONVERT(CHAR(10), t.data_real_de_conclusao, 23) AS data_real,
+                  t.arquivada_em, t.no_pack, t.minutos_estimados,
+                  (SELECT SUM(s.segundos) FROM gestor.sessoes_de_tempo s
+                    WHERE s.tarefa_id = t.id AND s.pessoa_id = @eu) AS segundos,
+                  (SELECT STRING_AGG(CAST(e.nome AS NVARCHAR(MAX)), N', ')
+                          WITHIN GROUP (ORDER BY e.nome)
+                     FROM gestor.tarefa_etiquetas te
+                     INNER LOOP JOIN gestor.etiquetas e ON e.id = te.etiqueta_id
+                    WHERE te.tarefa_id = t.id) AS etiquetas,
+                  (SELECT COUNT(*) FROM gestor.itens_de_checklist i WHERE i.tarefa_id = t.id) AS passos,
+                  (SELECT COUNT(*) FROM gestor.itens_de_checklist i
+                    WHERE i.tarefa_id = t.id AND i.feito = 1) AS passos_feitos
+             FROM gestor.tarefas t
+             LEFT JOIN gestor.projetos pr ON pr.id = t.projeto_id
+             LEFT JOIN gestor.perfis cr ON cr.pessoa_id = t.criado_por
+            WHERE t.responsavel_id = @eu AND t.criada_em <= SYSDATETIMEOFFSET()
+            ORDER BY t.criada_em DESC`,
+        ),
+      /* Mesmo filtro de tarefas da consulta acima. O índice (tarefa_id, criado_em)
+         dos comentários serve a junção e a ordem. */
+      pool
+        .request()
+        .input("eu", sql.Int, eu)
+        .query(
+          `SELECT c.tarefa_id, c.texto, c.criado_em, p.nome AS autor
+             FROM gestor.comentarios c
+             JOIN gestor.tarefas t ON t.id = c.tarefa_id
+             LEFT JOIN gestor.perfis p ON p.pessoa_id = c.autor_id
+            WHERE t.responsavel_id = @eu AND t.criada_em <= SYSDATETIMEOFFSET()
+            ORDER BY c.tarefa_id, c.criado_em`,
+        ),
+    ]);
+
+    const comentariosPorTarefa = new Map<string, TarefaParaPlanilha["comentarios"]>();
+    for (const c of rc.recordset as {
+      tarefa_id: string;
+      texto: string;
+      criado_em: Date;
+      autor: string | null;
+    }[]) {
+      const lista = comentariosPorTarefa.get(c.tarefa_id) ?? [];
+      lista.push({ autor: c.autor, em: c.criado_em.toISOString(), texto: c.texto });
+      comentariosPorTarefa.set(c.tarefa_id, lista);
+    }
+
     type Linha = {
+      id: string;
       titulo: string;
       descricao: string | null;
       situacao: string;
@@ -1705,6 +1740,7 @@ export const exportarMinhasTarefas = createServerFn({ method: "POST" }).handler(
         etiquetas: l.etiquetas,
         passos: l.passos,
         passosFeitos: l.passos_feitos,
+        comentarios: comentariosPorTarefa.get(l.id) ?? [],
       })),
     };
   }),
