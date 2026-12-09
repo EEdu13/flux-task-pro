@@ -232,13 +232,11 @@ function ReservaAberta({
 }) {
   const { users, currentUser } = useFluxo();
 
-  const outros = useMemo(
-    () => users.filter((u) => u.id !== currentUser.id),
-    [users, currentUser.id],
-  );
   /* A reserva a alterar vira formulário uma vez, na abertura. */
   const [inicial] = useState(() =>
-    reservaInicial ? formularioDaReserva(reservaInicial, outros) : null,
+    reservaInicial
+      ? formularioDaReserva(reservaInicial, semODono(reservaInicial, users, currentUser))
+      : null,
   );
 
   const [dia, setDia] = useState(diaInicial);
@@ -251,6 +249,17 @@ function ReservaAberta({
   /* Alterando (09/12/2026): a reserva como o Agendador a tem, para saber o que
      mudou e mandar só isso. `null` é reserva nova. */
   const [editando, setEditando] = useState<ReservaDeSala | null>(reservaInicial ?? null);
+
+  /* De quem é a reserva aberta, e quem dá para escolher em "Para quem" e nos
+     convidados — ver `semODono`. */
+  const dono = useMemo(
+    () => donoDaReserva(editando, users, currentUser),
+    [editando, users, currentUser],
+  );
+  const outros = useMemo(() => users.filter((u) => u.id !== dono?.id), [users, dono]);
+  /** Alterando a reserva de outra pessoa: a tela diz de quem é, e o "Para mim" muda de nome. */
+  const deOutraPessoa = !!editando && dono?.id !== currentUser.id;
+
   /** O "Para quem" com que a alteração abriu: só vai ao Agendador se mudar. */
   const [paraInicial, setParaInicial] = useState(inicial?.paraQuem ?? "");
   const [confirmandoCancelar, setConfirmandoCancelar] = useState(false);
@@ -495,9 +504,9 @@ function ReservaAberta({
     setFim("");
   };
 
-  /** Clicar numa reserva sua, na grade, passa a alterá-la. */
+  /** Clicar, na grade, numa reserva que o Agendador deixa alterar passa a alterá-la. */
   const comecarAlteracao = (r: ReservaDeSala) => {
-    const f = formularioDaReserva(r, outros);
+    const f = formularioDaReserva(r, semODono(r, users, currentUser));
     setEditando(r);
     setParaInicial(f.paraQuem);
     setConfirmandoCancelar(false);
@@ -830,6 +839,14 @@ function ReservaAberta({
                 <div className="mt-1 truncate text-sm font-medium">
                   {editando.motivo || "Reunião"}
                 </div>
+                {deOutraPessoa && (
+                  <div className="truncate text-[11px] text-muted-foreground">
+                    Reservada por{" "}
+                    <span className="font-medium text-foreground">
+                      {nomeCurto(editando.responsavel || "—")}
+                    </span>
+                  </div>
+                )}
                 <div className="truncate text-[11px] text-muted-foreground">
                   Como está: {editando.sala} · {diaCurto(editando.data)} · {editando.inicio}–
                   {editando.fim}
@@ -909,7 +926,11 @@ function ReservaAberta({
                 onChange={(e) => setParaQuem(e.target.value)}
                 className="input mt-1 w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm outline-none"
               >
-                <option value="">Para mim</option>
+                <option value="">
+                  {deOutraPessoa
+                    ? `Para quem reservou (${nomeCurto(editando.responsavel || "—")})`
+                    : "Para mim"}
+                </option>
                 {outros.map((u) => (
                   <option key={u.id} value={u.id}>
                     {nomeCurto(u.name)} · {u.jobTitle}
@@ -1088,9 +1109,34 @@ interface Formulario {
   inicio: string;
   fim: string;
   motivo: string;
-  /** Id do colega no CONECTA; "" é "Para mim". */
+  /** Id do colega no CONECTA; "" é "para quem reservou" ("Para mim", na própria). */
   paraQuem: string;
   participantes: string[];
+}
+
+/**
+ * Quem reservou, entre as pessoas do CONECTA. Reserva nova (`null`) é de quem
+ * está aqui. A de outra pessoa sai pelo `responsavel`, que é nome: como na
+ * agenda do dia, vale porque os dois sistemas leem o cadastro da mesma IAM.
+ * `undefined` quando o nome não bate com ninguém da lista.
+ */
+function donoDaReserva(r: ReservaDeSala | null, users: User[], eu: User): User | undefined {
+  if (!r) return eu;
+  const alvo = nomeComparavel(r.responsavel ?? "");
+  if (!alvo) return undefined;
+  if (nomeComparavel(eu.name) === alvo) return eu;
+  return users.find((u) => nomeComparavel(u.name) === alvo);
+}
+
+/**
+ * Quem dá para escolher em "Para quem" e nos convidados: todo mundo menos o
+ * dono da reserva. Na própria, sai quem está aqui, como sempre foi. Na de
+ * outra pessoa — quem gerencia todas as salas abre qualquer uma (09/12/2026) —
+ * sai o dono e quem está aqui entra, porque pode ser o "para quem" dela.
+ */
+function semODono(r: ReservaDeSala | null, users: User[], eu: User): User[] {
+  const dono = donoDaReserva(r, users, eu);
+  return users.filter((u) => u.id !== dono?.id);
 }
 
 /**
@@ -1098,8 +1144,8 @@ interface Formulario {
  *
  * O "Para quem" vem pelo id da IAM; sem ele, pelo nome — os dois sistemas
  * leem o cadastro da mesma IAM, então o nome é o mesmo dos dois lados. Quem
- * não está na lista do CONECTA (ou é a própria pessoa) vira "Para mim" na tela,
- * mas isso não vai ao Agendador: o "Para quem" só é mandado se for mexido.
+ * não está na lista do CONECTA (ou é o próprio dono) vira "para quem reservou"
+ * na tela, mas isso não vai ao Agendador: o "Para quem" só é mandado se mexido.
  */
 function formularioDaReserva(r: ReservaDeSala, outros: User[]): Formulario {
   let paraQuem = "";
@@ -1199,8 +1245,9 @@ function ColunaDaSala({
               </div>
             </>
           );
-          /* A reserva da pessoa vira botão — é por ela que se altera sem sair
-             do modal. A dos outros continua só informando. */
+          /* A reserva que dá para alterar vira botão — é por ela que se altera
+             sem sair do modal. É a da pessoa, ou qualquer uma para quem
+             gerencia todas as salas. As outras continuam só informando. */
           if (aoAlterar && podeAlterarReserva(r)) {
             return (
               <button
