@@ -25,6 +25,7 @@ import { emojisRapidos, lembrarEmoji } from "@/lib/emojis";
 import { abrirAgradecer } from "@/components/mural/agradecer";
 import { abrirTarefaEmEvento } from "@/components/mural/tarefa-em-evento";
 import { abrirClonarTarefa } from "@/components/clonar-tarefa";
+import { perguntarComoExcluir } from "@/components/excluir-tarefa";
 
 interface Detail {
   id: string;
@@ -232,7 +233,15 @@ export function TaskContextMenu() {
             menu empilhava um segundo, por cima, que recriava a tarefa como
             outra — sem comentários, checklist nem histórico, e com a original
             ainda arquivada. Era esse que o aviso e o Ctrl+Z executavam. */}
-          {canDelete && item(Trash2, "Excluir", () => deleteTask(task.id), true)}
+          {/* A recorrente pergunta antes: só esta ou a série toda (09/12/2026). */}
+          {canDelete &&
+            item(
+              Trash2,
+              "Excluir",
+              () =>
+                void perguntarComoExcluir(task).then((como) => como && deleteTask(task.id, como)),
+              true,
+            )}
         </div>
       )}
     </div>

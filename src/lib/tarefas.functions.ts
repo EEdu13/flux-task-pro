@@ -1531,18 +1531,63 @@ async function gravarNoBanco(
  * pontuação de meses atrás mudaria porque alguém limpou o quadro hoje.
  *
  * E há o ganho que não é técnico: arquivar por engano tem volta.
+ *
+ * Recorrente (09/12/2026): a tela pergunta se sai só esta ou a série toda, e
+ * manda a resposta em `serie`.
+ * - "esta": sai só esta, e a série continua. A próxima ocorrência só nasce ao
+ *   concluir; sem criá-la aqui, excluir a de hoje encerrava a série calada.
+ *   Não cria se esta já foi concluída (a conclusão já criou) nem se já existe
+ *   uma depois dela.
+ * - "todas": sai esta e as outras ocorrências ainda abertas da série (a de
+ *   amanhã do pack, que ainda não nasceu, inclusive). As concluídas ficam: são
+ *   o histórico e o placar. A série é reconhecida pelo título, pelo
+ *   responsável e por repetir, como em `estenderSerie`. Cada ocorrência passa
+ *   pela mesma fechadura.
+ * Sem `serie`, arquiva só esta e não cria a próxima, como sempre foi.
+ *
+ * O desfazer manda `desfazer` com o que a exclusão devolveu: volta esta e as
+ * `outras`, e sai a `proxima` que o "só esta" criou.
  */
+type EntradaArquivar = {
+  id: string;
+  arquivar: boolean;
+  serie: "esta" | "todas" | null;
+  desfazer: { outras: string[]; proxima: string | null } | null;
+};
+
 export const arquivarTarefa = createServerFn({ method: "POST" })
   .validator(
-    semIdentidade((e: { id: string; arquivar?: boolean }) => {
-      const id = guid(e?.id);
-      if (!id) throw new Error("Tarefa inválida");
-      // `false` explícito desarquiva; ausente arquiva, que é o caso comum.
-      return { id, arquivar: e?.arquivar !== false };
-    }),
+    semIdentidade(
+      (e: {
+        id: string;
+        arquivar?: boolean;
+        serie?: "esta" | "todas";
+        desfazer?: { outras?: string[]; proxima?: string | null };
+      }): EntradaArquivar => {
+        const id = guid(e?.id);
+        if (!id) throw new Error("Tarefa inválida");
+        // `false` explícito desarquiva; ausente arquiva, que é o caso comum.
+        const arquivar = e?.arquivar !== false;
+        const serie = e?.serie === "esta" || e?.serie === "todas" ? e.serie : null;
+        const outras = Array.isArray(e?.desfazer?.outras)
+          ? e.desfazer.outras
+              .map(guid)
+              .filter((x): x is string => !!x)
+              .slice(0, 500)
+          : [];
+        const proxima = guid(e?.desfazer?.proxima);
+        return {
+          id,
+          arquivar,
+          serie: arquivar ? serie : null,
+          desfazer: !arquivar && (outras.length > 0 || proxima) ? { outras, proxima } : null,
+        };
+      },
+    ),
   )
   .handler(
-    comSessao(async (eu, d: { id: string; arquivar: boolean }) => {
+    comSessao(async (eu, d: EntradaArquivar) => {
+      const nada = { outras: [] as string[], proxima: null as string | null };
       /* A fechadura: quem criou, o chefe de quem criou ou de quem é
          responsável, e a gerência — a mesma regra do botão Excluir (ver
          `permissoes.server.ts`). A tela já limita quem vê o botão, mas a tela
@@ -1553,27 +1598,120 @@ export const arquivarTarefa = createServerFn({ method: "POST" })
          aviso. Antes a gerência via o botão e a fechadura não a deixava
          passar: a tarefa sumia, voltava na sincronização seguinte, e ninguém
          sabia por quê. */
-      const { permissaoNaTarefa } = await import("@/lib/permissoes.server");
-      if (!(await permissaoNaTarefa(eu, d.id)).conteudo) return { ok: false };
+      const { permissaoNaTarefa, SQL_QUEM_SOU, SQL_PREPARA_SUBORDINADOS, SQL_CONTEUDO_DA_TAREFA } =
+        await import("@/lib/permissoes.server");
+      if (!(await permissaoNaTarefa(eu, d.id)).conteudo) return { ok: false, ...nada };
 
       const { getPool, sql } = await import("@/integrations/db.server");
       const pool = await getPool();
-      /* Antes de mexer: de quem era e se era do pack, para o aviso logo abaixo. */
+      /* Antes de mexer: de quem era e se era do pack, para o aviso logo abaixo, e
+         o que a recorrente precisa para achar a série. */
       const antes = (
         await pool
           .request()
           .input("id", sql.UniqueIdentifier, d.id)
           .query(
-            `SELECT no_pack, responsavel_id, titulo, arquivada_em FROM gestor.tarefas WHERE id=@id`,
+            `SELECT no_pack, responsavel_id, titulo, arquivada_em, recorrente, situacao, prazo
+               FROM gestor.tarefas WHERE id=@id`,
           )
       ).recordset[0] as
-        | { no_pack: boolean; responsavel_id: number; titulo: string; arquivada_em: Date | null }
+        | {
+            no_pack: boolean;
+            responsavel_id: number;
+            titulo: string;
+            arquivada_em: Date | null;
+            recorrente: boolean;
+            situacao: string;
+            prazo: Date | null;
+          }
         | undefined;
       const r = await pool
         .request()
         .input("id", sql.UniqueIdentifier, d.id)
         .input("quando", sql.DateTimeOffset, d.arquivar ? new Date() : null)
         .query(`UPDATE gestor.tarefas SET arquivada_em=@quando WHERE id=@id`);
+
+      /* As outras ocorrências da série: na exclusão de "todas", as abertas saem;
+         no desfazer, as que aquela exclusão tirou voltam, e a próxima que o "só
+         esta" criou sai. Sempre da MESMA série que esta (título, responsável e
+         repetir) e pela fechadura de cada uma: o desfazer manda ids, e id vindo
+         da tela não abre tarefa alheia. */
+      let outras: string[] = [];
+      let proxima: string | null = null;
+      const mesmaSerie = `t.recorrente = 1 AND t.titulo = @titulo AND t.responsavel_id = @responsavel
+                          AND t.id <> @id AND ${SQL_CONTEUDO_DA_TAREFA}`;
+      const naSerie = () =>
+        pool
+          .request()
+          .input("eu", sql.Int, eu)
+          .input("id", sql.UniqueIdentifier, d.id)
+          .input("titulo", sql.NVarChar, antes!.titulo)
+          .input("responsavel", sql.Int, antes!.responsavel_id);
+
+      if (r.rowsAffected[0] > 0 && antes?.recorrente && d.serie === "todas") {
+        const rs = await naSerie().query(
+          /* OUTPUT com INTO, como em `gravarNoBanco`: sem o INTO, uma trigger na
+             tabela faria o UPDATE falhar. */
+          `${SQL_QUEM_SOU}
+           ${SQL_PREPARA_SUBORDINADOS}
+           DECLARE @saiu TABLE (id UNIQUEIDENTIFIER);
+           UPDATE t SET arquivada_em = SYSDATETIMEOFFSET()
+           OUTPUT inserted.id INTO @saiu (id)
+             FROM gestor.tarefas t
+            WHERE ${mesmaSerie}
+              AND t.arquivada_em IS NULL AND t.situacao <> N'concluida';
+           SELECT id FROM @saiu;`,
+        );
+        outras = (rs.recordset as { id: string }[]).map((l) => String(l.id));
+      }
+
+      if (
+        r.rowsAffected[0] > 0 &&
+        antes?.recorrente &&
+        d.serie === "esta" &&
+        antes.situacao !== "concluida" &&
+        antes.prazo
+      ) {
+        // Já existe uma depois desta (a de fora do pack nasce na hora): a série seguiu.
+        const segue = await pool
+          .request()
+          .input("id", sql.UniqueIdentifier, d.id)
+          .input("titulo", sql.NVarChar, antes.titulo)
+          .input("responsavel", sql.Int, antes.responsavel_id)
+          .input("prazo", sql.DateTimeOffset, antes.prazo)
+          .query(
+            `SELECT TOP 1 1 AS segue FROM gestor.tarefas
+              WHERE id <> @id AND recorrente = 1 AND titulo = @titulo
+                AND responsavel_id = @responsavel AND prazo > @prazo
+                AND arquivada_em IS NULL`,
+          );
+        if (segue.recordset.length === 0) {
+          const criada = await criarProximaOcorrencia(
+            eu,
+            d.id,
+            "criou pela recorrência, ao excluir só a anterior",
+          );
+          proxima = criada?.id ? String(criada.id) : null;
+        }
+      }
+
+      if (!d.arquivar && d.desfazer && antes) {
+        const req = naSerie()
+          .input("outras", sql.NVarChar(sql.MAX), JSON.stringify(d.desfazer.outras))
+          .input("proxima", sql.UniqueIdentifier, d.desfazer.proxima);
+        await req.query(
+          `${SQL_QUEM_SOU}
+           ${SQL_PREPARA_SUBORDINADOS}
+           UPDATE t SET arquivada_em = NULL
+             FROM gestor.tarefas t
+            WHERE ${mesmaSerie}
+              AND t.id IN (SELECT TRY_CAST(value AS UNIQUEIDENTIFIER) FROM OPENJSON(@outras));
+           UPDATE t SET arquivada_em = SYSDATETIMEOFFSET()
+             FROM gestor.tarefas t
+            WHERE ${mesmaSerie}
+              AND t.id = @proxima AND t.arquivada_em IS NULL AND t.situacao <> N'concluida';`,
+        );
+      }
 
       /* O chefe tirou (ou devolveu, no desfazer) um item do pack de OUTRA pessoa: ela fica sabendo
          (09/11/2026). Sem `tarefa_id` quando saiu, porque a tarefa arquivada não abre. O tipo
@@ -1604,7 +1742,7 @@ export const arquivarTarefa = createServerFn({ method: "POST" })
         }
       }
 
-      return { ok: r.rowsAffected[0] > 0 };
+      return { ok: r.rowsAffected[0] > 0, outras, proxima };
     }),
   );
 

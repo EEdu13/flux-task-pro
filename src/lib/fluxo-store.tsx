@@ -171,7 +171,8 @@ interface Store {
     opcoes?: { origem?: string },
   ) => string;
   updateTask: (id: string, patch: Partial<Task>) => void;
-  deleteTask: (id: string) => void;
+  /** `serie` só na recorrente: a resposta do "só esta ou a série toda?" (`excluir-tarefa.tsx`). */
+  deleteTask: (id: string, opcoes?: { serie?: "esta" | "todas" }) => void;
   moveTask: (id: string, status: Status, targetIndex?: number) => void;
   reorderTasks: (orderedIds: string[]) => void;
   // task details
@@ -1778,56 +1779,116 @@ export function FluxoProvider({ children }: { children: ReactNode }) {
      * Nada é apagado. Arquivar resolve o mesmo problema de quem clica (sumir
      * com o que não interessa mais) sem reescrever o passado: a conclusão
      * continua no placar, e a tarefa volta se tiver sido um engano.
+     *
+     * Recorrente (09/12/2026): `serie` diz se sai só esta (a série continua, e
+     * o servidor cria a próxima) ou a série toda (saem também as outras
+     * ocorrências abertas). Sem `serie`, sai só esta, como sempre foi.
      */
-    deleteTask: (id) => {
+    deleteTask: (id, opcoes) => {
+      const serie = opcoes?.serie;
       const alvo = state.tasks.find((t) => t.id === id);
-      /* Põe a tarefa de volta na tela: no desfazer, e quando o servidor não
-         arquiva. Só se ela ainda não estiver lá — as duas coisas podem
-         acontecer com a mesma tarefa. */
-      const devolver = () => {
-        if (!alvo) return;
-        setState((s) =>
-          s.tasks.some((t) => t.id === id) ? s : { ...s, tasks: [alvo, ...s.tasks] },
-        );
+      const mesmoId = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+      /* "A série toda": as outras abertas que esta tela já tem saem junto, na
+         hora. Quem decide quais saem de fato é o servidor — ver a resposta. */
+      const daSerie =
+        serie === "todas" && alvo?.recurring
+          ? state.tasks.filter(
+              (t) =>
+                t.id !== id &&
+                t.recurring &&
+                t.title === alvo.title &&
+                t.assigneeId === alvo.assigneeId &&
+                t.status !== "concluida",
+            )
+          : [];
+      const tiradas = alvo ? [alvo, ...daSerie] : daSerie;
+
+      /* Põe tarefas de volta na tela: no desfazer, e quando o servidor não
+         arquiva. Só as que ainda não estão lá — as duas coisas podem acontecer
+         com a mesma tarefa. */
+      const devolver = (quais: Task[] = tiradas) => {
+        setState((s) => {
+          const faltam = quais.filter((q) => !s.tasks.some((t) => t.id === q.id));
+          return faltam.length > 0 ? { ...s, tasks: [...faltam, ...s.tasks] } : s;
+        });
       };
+      const sincronizar = () => window.dispatchEvent(new CustomEvent("fluxo:sincronizar"));
 
-      setState((s) => ({ ...s, tasks: s.tasks.filter((t) => t.id !== id) }));
+      setState((s) => ({
+        ...s,
+        tasks: s.tasks.filter((t) => !tiradas.some((x) => x.id === t.id)),
+      }));
 
-      // Desfazer é barato agora que nada some de verdade.
-      empilharDesfazer({
-        label: alvo?.title ? `"${alvo.title}" excluída` : "Tarefa excluída",
-        undo: () => {
-          devolver();
-          if (ehGuid(id)) {
-            void import("@/lib/tarefas.functions")
-              .then((api) => api.arquivarTarefa({ data: { id, arquivar: false } }))
-              .catch(() => {});
-          }
-        },
-      });
-
-      /* O servidor confere de novo quem pode: quem criou, o responsável ou a
+      /* O servidor confere de novo quem pode: quem criou, a chefia ou a
          gerência — a tela não é a fechadura. Se ele não arquivar, a tarefa
          volta e a pessoa fica sabendo. Antes ela sumia daqui, continuava no
          banco e reaparecia na sincronização seguinte, sem explicação. */
-      if (ehGuid(id)) {
-        void import("@/lib/tarefas.functions")
-          .then((api) => api.arquivarTarefa({ data: { id } }))
-          .then((r) => {
-            if (r.ok) return;
-            devolver();
-            toast.error("A tarefa não foi excluída", {
-              description: "Só quem criou, o responsável ou a gerência podem excluir.",
+      const resposta = !ehGuid(id)
+        ? Promise.resolve(null)
+        : import("@/lib/tarefas.functions")
+            .then((api) => api.arquivarTarefa({ data: { id, ...(serie ? { serie } : {}) } }))
+            .then((r) => {
+              if (!r.ok) {
+                devolver();
+                toast.error("A tarefa não foi excluída", {
+                  description: "Só quem criou, a chefia ou a gerência podem excluir.",
+                });
+                return null;
+              }
+              /* Volta o que o servidor não tirou (uma ocorrência de que esta
+                 pessoa não é dona), e sai o que ele tirou e esta tela não
+                 sabia. A próxima do "só esta" pode já ter nascido: a lista relê. */
+              devolver(daSerie.filter((t) => !r.outras.some((o) => mesmoId(o, t.id))));
+              if (r.outras.length > 0) {
+                setState((s) => ({
+                  ...s,
+                  tasks: s.tasks.filter((t) => !r.outras.some((o) => mesmoId(o, t.id))),
+                }));
+              }
+              if (r.proxima) sincronizar();
+              return r;
+            })
+            .catch((e) => {
+              console.warn("[fluxo] tarefa não arquivou:", (e as Error)?.message);
+              devolver();
+              toast.error("A tarefa não foi excluída", {
+                description: "O servidor não respondeu. Tente de novo em instantes.",
+              });
+              return null;
             });
-          })
-          .catch((e) => {
-            console.warn("[fluxo] tarefa não arquivou:", (e as Error)?.message);
-            devolver();
-            toast.error("A tarefa não foi excluída", {
-              description: "O servidor não respondeu. Tente de novo em instantes.",
-            });
-          });
-      }
+
+      // Desfazer é barato agora que nada some de verdade.
+      const nome = alvo?.title ? `"${alvo.title}" excluída` : "Tarefa excluída";
+      empilharDesfazer({
+        label:
+          serie === "todas"
+            ? `${nome}, com a série toda`
+            : serie === "esta"
+              ? `${nome}, só esta (a série continua)`
+              : nome,
+        undo: () => {
+          devolver();
+          if (!ehGuid(id)) return;
+          /* Espera a exclusão terminar: desarquivar antes de ela chegar ao
+             banco deixaria a tarefa arquivada mesmo depois do desfazer. */
+          void resposta
+            .then(async (r) => {
+              if (!r) return;
+              const api = await import("@/lib/tarefas.functions");
+              await api.arquivarTarefa({
+                data: {
+                  id,
+                  arquivar: false,
+                  ...(r.outras.length > 0 || r.proxima
+                    ? { desfazer: { outras: r.outras, proxima: r.proxima } }
+                    : {}),
+                },
+              });
+              if (r.outras.length > 0 || r.proxima) sincronizar();
+            })
+            .catch(() => {});
+        },
+      });
     },
 
     reorderTasks: (orderedIds) => {

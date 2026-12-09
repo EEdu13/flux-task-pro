@@ -27,7 +27,7 @@ import {
   type MyViewMeta,
 } from "@/lib/my-view-store";
 import { toast } from "sonner";
-import { confirmar } from "@/components/confirm-dialog";
+import { perguntarComoExcluir } from "@/components/excluir-tarefa";
 import { SeloDoProjeto } from "@/components/selo-do-projeto";
 import { abrirClonarTarefa } from "@/components/clonar-tarefa";
 import { rotuloDoPrazo } from "@/lib/prazo";
@@ -443,15 +443,18 @@ export function MyView({
                   <Trash2 className="h-3.5 w-3.5" />,
                   "Excluir tarefa",
                   async () => {
-                    const ok = await confirmar({
-                      titulo: "Excluir esta tarefa?",
-                      descricao: `"${t.title}" sai do quadro de todo mundo. Se mudar de ideia, use o Desfazer do aviso que aparece em seguida.`,
-                      confirmar: "Excluir",
-                      perigo: true,
+                    // A recorrente pergunta se sai só esta ou a série toda (09/12/2026).
+                    const como = await perguntarComoExcluir(t, {
+                      confirmacao: {
+                        titulo: "Excluir esta tarefa?",
+                        descricao: `"${t.title}" sai do quadro de todo mundo. Se mudar de ideia, use o Desfazer do aviso que aparece em seguida.`,
+                        confirmar: "Excluir",
+                        perigo: true,
+                      },
                     });
-                    if (!ok) return;
+                    if (!como) return;
                     // O aviso "excluída", com Desfazer, sai de `deleteTask`.
-                    deleteTask(t.id);
+                    deleteTask(t.id, como);
                   },
                   true,
                 )}

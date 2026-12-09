@@ -20,6 +20,7 @@ import { BotaoGravarTela } from "@/components/gravar-tela";
 import { formatHM, parseHM } from "@/lib/time-log";
 import { TaskTimerControls } from "@/components/task-timer-controls";
 import { confirmar } from "@/components/confirm-dialog";
+import { perguntarComoExcluir } from "@/components/excluir-tarefa";
 import { CampoData } from "@/components/campo-data";
 import { CampoDeTags } from "@/components/campo-de-tags";
 import { ReacoesDaTarefa } from "@/components/reacoes-da-tarefa";
@@ -883,15 +884,18 @@ export function TaskDialog() {
 
   const handleDelete = async () => {
     if (!editing) return;
-    const ok = await confirmar({
-      titulo: "Excluir esta tarefa?",
-      descricao: `"${editing.title}" sai do quadro de todo mundo. Se mudar de ideia, use o Desfazer do aviso que aparece em seguida.`,
-      confirmar: "Excluir",
-      perigo: true,
+    // A recorrente pergunta se sai só esta ou a série toda (09/12/2026).
+    const como = await perguntarComoExcluir(editing, {
+      confirmacao: {
+        titulo: "Excluir esta tarefa?",
+        descricao: `"${editing.title}" sai do quadro de todo mundo. Se mudar de ideia, use o Desfazer do aviso que aparece em seguida.`,
+        confirmar: "Excluir",
+        perigo: true,
+      },
     });
-    if (!ok) return;
+    if (!como) return;
     // O aviso "excluída", com Desfazer, sai de `deleteTask`.
-    deleteTask(editing.id);
+    deleteTask(editing.id, como);
     // A tarefa deixou de existir; perguntar por alterações não salvas dela
     // seria perguntar por algo que não tem mais onde ser salvo.
     originalRef.current = "";

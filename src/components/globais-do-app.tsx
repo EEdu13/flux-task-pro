@@ -21,6 +21,7 @@ import { PortaDoAgradecer } from "@/components/mural/agradecer";
 import { PortaDoEventoDaTarefa } from "@/components/mural/tarefa-em-evento";
 import { PortaDoClonarTarefa } from "@/components/clonar-tarefa";
 import { PortaDoFimDaSerie } from "@/components/fim-da-serie";
+import { PortaDoExcluirRecorrente } from "@/components/excluir-tarefa";
 import { PortaDoWrapped } from "@/components/wrapped/porta-do-wrapped";
 import { ConfeteDeAniversario } from "@/components/confete-de-aniversario";
 import { Conversor } from "@/components/conversor/conversor";
@@ -76,6 +77,8 @@ export function GlobaisDoApp() {
       {/* "Fim da série" (08/12/2026): concluir a última antes do "repetir até"
           pergunta se a série continua — ver `fim-da-serie.tsx`. */}
       <PortaDoFimDaSerie />
+      {/* Excluir uma recorrente (09/12/2026): só esta ou a série toda — ver `excluir-tarefa.tsx`. */}
+      <PortaDoExcluirRecorrente />
       {/* Wrapped do mês (19/10/2026): abre sozinho no dia 1º (06:30) — ver `porta-do-wrapped.tsx`. */}
       <PortaDoWrapped />
       <ConfeteDeAniversario />

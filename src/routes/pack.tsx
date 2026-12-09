@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { confirmar } from "@/components/confirm-dialog";
+import { perguntarComoExcluir } from "@/components/excluir-tarefa";
 import { motion } from "framer-motion";
 
 import { FluxoLayout } from "@/components/fluxo-layout";
@@ -262,8 +263,12 @@ function PackPage() {
                               aoSalvar={(patch) => salvarEdicao(t.id, patch)}
                               aoCancelar={() => setEditandoId(null)}
                               aoExcluir={() => {
-                                deleteTask(t.id);
-                                setEditandoId(null);
+                                // Repete: só a de hoje ou a série toda (09/12/2026).
+                                void perguntarComoExcluir(t).then((como) => {
+                                  if (!como) return;
+                                  deleteTask(t.id, como);
+                                  setEditandoId(null);
+                                });
                               }}
                               aoMaisOpcoes={() => {
                                 setEditandoId(null);
@@ -994,14 +999,18 @@ function PackDaEquipe({
      direto e a gerência). Tirar um item pede confirmação, porque a pessoa recebe um aviso. */
   const [editandoId, setEditandoId] = useState<string | null>(null);
   const tirarDoPack = async (t: Task, u: User) => {
-    const ok = await confirmar({
-      titulo: "Tirar do pack?",
-      descricao: `Tirar "${t.title}" do pack de ${u.name}? A pessoa recebe um aviso.`,
-      confirmar: "Tirar do pack",
-      perigo: true,
+    // O item que repete pergunta se sai só o de hoje ou a série toda (09/12/2026).
+    const como = await perguntarComoExcluir(t, {
+      confirmacao: {
+        titulo: "Tirar do pack?",
+        descricao: `Tirar "${t.title}" do pack de ${u.name}? A pessoa recebe um aviso.`,
+        confirmar: "Tirar do pack",
+        perigo: true,
+      },
+      aviso: `${u.name} recebe um aviso.`,
     });
-    if (!ok) return;
-    deleteTask(t.id);
+    if (!como) return;
+    deleteTask(t.id, como);
     setEditandoId(null);
   };
 
