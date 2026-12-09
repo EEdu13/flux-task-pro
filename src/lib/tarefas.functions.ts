@@ -635,11 +635,19 @@ export async function criarTarefaPeloServidor(
  * Devolve o prazo da próxima, quando ela entra na lista e o id dela (nulo se
  * ela já existia), ou `null` se não há próxima (série encerrada, ou falhou).
  * Usam a resposta `estenderSerie` e `salvarTarefa`, que devolve à tela a que
- * já nasceu.
+ * já nasceu, e `arquivarTarefa`, no "excluir só esta" de uma recorrente.
+ *
+ * Quem criou a série continua sendo o criador da próxima (09/12/2026). Antes o
+ * criador era quem concluiu, quase sempre quem recebeu a tarefa: da 2ª
+ * ocorrência em diante ela passava a excluir e editar o que o chefe tinha
+ * pedido, e o chefe deixava de ver a série e de saber que ela saiu. O PACK fica
+ * de fora: o item é de quem o recebe (decisão de 09/11/2026), e com o chefe
+ * como criador ele receberia um "Tarefa concluída" por item, todo dia.
  */
 async function criarProximaOcorrencia(
   eu: number,
   id: string,
+  origem = "criou pela recorrência, ao concluir a anterior",
 ): Promise<{ prazo: Date; aparece: Date; id: string | null } | null> {
   try {
     const { getPool, sql } = await import("@/integrations/db.server");
@@ -711,12 +719,13 @@ async function criarProximaOcorrencia(
         exigeComprovante: !!linha.exige_comprovante,
         noPack: !!linha.no_pack,
         ordem: linha.ordem,
-        origem: "criou pela recorrência, ao concluir a anterior",
+        origem,
         dataReal: null,
         nasceEm,
         anteriorId: id,
       },
       true,
+      linha.no_pack ? undefined : linha.criado_por,
     );
     return { prazo: proxima, aparece: nasceEm, id: gravada?.id ?? null };
   } catch (e) {
@@ -854,11 +863,16 @@ export const estenderSerie = createServerFn({ method: "POST" })
  *
  * @param podeConteudo  Título, descrição, pontos e "exigir comprovante" valem
  *                      o que veio; sem permissão, fica o que o banco já tinha.
+ * @param criador       Só na tarefa nova: quem fica como `criado_por`, quando
+ *                      não é quem grava. Só o servidor passa (a próxima
+ *                      ocorrência herda o criador da série); nunca vem da tela.
+ *                      O histórico e os avisos continuam no nome de quem gravou.
  */
 async function gravarNoBanco(
   eu: number,
   d: EntradaTarefa,
   podeConteudo: boolean,
+  criador?: number,
 ): Promise<{ id: string; nova: boolean; concluiu: boolean } | null> {
   const { getPool, sql } = await import("@/integrations/db.server");
   const pool = await getPool();
@@ -894,6 +908,7 @@ async function gravarNoBanco(
     .input("nasce_em", sql.DateTimeOffset, d.nasceEm)
     .input("anterior", sql.UniqueIdentifier, d.anteriorId)
     .input("por", sql.Int, eu)
+    .input("criador", sql.Int, criador ?? eu)
     /* Último dia útil antes de hoje (Brasília): a conclusão de hoje é no prazo
        se o DIA do prazo vem depois dele — ver `dias-uteis.ts`. */
     .input("ultimo_dia_util", sql.VarChar(10), ultimoDiaUtilAntesDeHoje());
@@ -1076,7 +1091,7 @@ async function gravarNoBanco(
                            prazo_antes, prazo,
                            no_pack,
                            dia_real_antes, dia_real_depois)
-           SELECT COALESCE(@id, NEWID()), @titulo, @descricao, @setor, @por, @responsavel, @projeto,
+           SELECT COALESCE(@id, NEWID()), @titulo, @descricao, @setor, @criador, @responsavel, @projeto,
                   @frequencia, @situacao, @prioridade, @pontos, @prazo, @hora, @inicio, @recorrente,
                   @recorre_ate, @dia_do_mes, @minutos, @comprovante,
                   @no_pack, @ordem,
