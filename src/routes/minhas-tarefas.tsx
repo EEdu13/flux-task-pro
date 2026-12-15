@@ -107,6 +107,7 @@ import {
 } from "@/lib/projeto-da-tarefa";
 import { semAcento } from "@/lib/texto-busca";
 import { SEM_PRAZO, porPrazo, prazoMs, prazoVencido, rotuloDoPrazo } from "@/lib/prazo";
+import { BandeiraSemExpediente } from "@/components/prazo-sem-expediente";
 import { diasDeAtraso, entregueNoPrazo, fimDoPrazoEfetivo } from "@/lib/dias-uteis";
 import { BotaoAtribuirProjeto } from "@/components/escolher-projeto";
 
@@ -1018,7 +1019,10 @@ function TaskList({
                               </div>
                             </td>
                             <td className="py-2.5 pr-4 text-xs text-muted-foreground">
-                              {rotuloDoPrazo(t, { day: "2-digit", month: "short" })}
+                              <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                                {rotuloDoPrazo(t, { day: "2-digit", month: "short" })}
+                                <BandeiraSemExpediente task={t} />
+                              </span>
                             </td>
                             <td className="py-2.5 pr-4">
                               <Badge label={statusLabels[t.status]} color={statusColor[t.status]} />
@@ -1972,6 +1976,7 @@ const ConteudoDoCartao = memo(function ConteudoDoCartao({
             <Clock className="h-3 w-3" />
             {rotuloDoPrazo(t, { day: "2-digit", month: "short" })}
           </span>
+          <BandeiraSemExpediente task={t} />
           {estaAtrasada(t) && t.dueDate && (
             <span className="whitespace-nowrap rounded-full bg-destructive/10 px-2 py-0.5 text-[10px] font-bold text-destructive">
               Atrasada há {Math.max(1, diasDeAtraso(t.dueDate))}{" "}
@@ -2351,6 +2356,7 @@ function PackRow({
               ? `Prazo ${rotuloDoPrazo(task, { day: "2-digit", month: "short" })}`
               : SEM_PRAZO}
           </span>
+          <BandeiraSemExpediente task={task} />
           {task.recurring && (
             <span className="inline-flex items-center gap-0.5">
               <Repeat className="h-2.5 w-2.5" /> Recorrente

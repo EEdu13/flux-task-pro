@@ -109,6 +109,61 @@ function comDiaDoMes(base: Date, dia: number): Date {
 }
 
 /**
+ * Até onde uma ocorrência pode ter saído do dia da regra e ainda ser dela.
+ * Adiada: até 7 dias (o próximo dia útil fica a no máximo 4, e sobra para quem
+ * escolhe o dia à mão). Antecipada: até 3 — a sexta antes de um sábado, domingo
+ * ou segunda de feriado. Mais que isso seria adivinhar: um prazo dia 25 com a
+ * regra "dia 1" é a de fevereiro adiantada ou a de janeiro atrasada?
+ */
+const FOLGA_ADIADA_MS = 7 * 86_400_000;
+const FOLGA_ANTECIPADA_MS = 3 * 86_400_000;
+
+/**
+ * O dia da regra a que esta ocorrência corresponde — na mensal e na anual.
+ *
+ * Quase sempre é a própria `base`. Mas desde 15/12/2026 a ocorrência que cai
+ * no fim de semana pode ser passada para o próximo dia útil (ou outro dia à
+ * mão), e aí ela pode atravessar o mês: o "último dia do mês" de 31/01, um
+ * domingo, vira segunda, 01/02. Contar o mês seguinte a partir de 01/02
+ * pularia fevereiro; antecipar o dia 1º (domingo) para a sexta 30/01 faria a
+ * próxima repetir fevereiro.
+ *
+ * Por isso a data da regra do mês vizinho, perto da `base` (ver as folgas),
+ * ganha da do mês da `base`. A ocorrência que está no dia da regra fica com
+ * ela mesma (distância zero), e a série sem nada movido conta como sempre
+ * contou — conferido em 15/12/2026 contra a conta antiga, dia a dia de 2026 a
+ * 2029, em todas as regras da mensal e da anual: nenhuma diferença.
+ */
+function dataDaRegra(base: Date, dia: number): Date {
+  const noMes = (deslocamento: number) => {
+    const d = new Date(base);
+    d.setDate(1);
+    d.setMonth(d.getMonth() + deslocamento);
+    return comDiaDoMes(d, dia);
+  };
+  const distancia = (d: Date) => Math.abs(d.getTime() - base.getTime());
+  let melhor = noMes(0);
+  // -1: a regra do mês anterior, com a ocorrência adiada; +1: a do seguinte, antecipada.
+  for (const [deslocamento, folga] of [
+    [-1, FOLGA_ADIADA_MS],
+    [1, FOLGA_ANTECIPADA_MS],
+  ] as const) {
+    const vizinha = noMes(deslocamento);
+    if (distancia(vizinha) <= folga && distancia(vizinha) < distancia(melhor)) melhor = vizinha;
+  }
+  return melhor;
+}
+
+/**
+ * O mês (0..11) da série anual. Sai do prazo, como sempre — mas do dia da
+ * regra a que o prazo corresponde: a anual de 31/12 passada para 02/01 continua
+ * sendo de dezembro. Ver `dataDaRegra`.
+ */
+export function mesDaSerieAnual(prazo: Date, recurringMonthDay?: number | null): number {
+  return dataDaRegra(prazo, recurringMonthDay ?? prazo.getDate()).getMonth();
+}
+
+/**
  * A primeira data, a partir de hoje, que obedece à regra escolhida.
  *
  * Usada quando a pessoa escolhe o dia (ou o mês, no anual): o prazo da primeira
@@ -243,7 +298,8 @@ function depoisDe(
 
     case "mensal": {
       const dia = tarefa.recurringMonthDay ?? prazo.getDate();
-      proxima = new Date(base);
+      // Do dia da regra, não do prazo movido para fora do fim de semana.
+      proxima = dataDaRegra(base, dia);
       // Dia 1 antes de trocar de mês: senão, partindo do dia 31, o setMonth
       // pularia um mês inteiro pelo mesmo motivo do comDiaDoMes.
       proxima.setDate(1);
@@ -257,9 +313,12 @@ function depoisDe(
          e quem escolhe o mês na tela está movendo o prazo para ele. Assim a série
          não precisa de coluna nova e continua ancorada no prazo, como a mensal.
          Concluir com meses de atraso a de dezembro passado gera a deste
-         dezembro, não a do ano que vem (o laço de `proximaOcorrencia`). */
+         dezembro, não a do ano que vem (o laço de `proximaOcorrencia`).
+         Mês e ano saem do dia da regra (`dataDaRegra`): a de 31/12 passada
+         para 02/01 continua sendo a de dezembro daquele ano. */
       const dia = tarefa.recurringMonthDay ?? prazo.getDate();
-      proxima = comDiaDoMes(new Date(base.getFullYear() + 1, prazo.getMonth(), 1), dia);
+      const ano = dataDaRegra(base, dia).getFullYear();
+      proxima = comDiaDoMes(new Date(ano + 1, mesDaSerieAnual(prazo, dia), 1), dia);
       proxima.setHours(prazo.getHours(), prazo.getMinutes(), prazo.getSeconds(), 0);
       break;
     }
@@ -362,8 +421,8 @@ export function descreverRecorrencia(
       const so = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
       const prazo = so ? new Date(Number(so[1]), Number(so[2]) - 1, Number(so[3])) : new Date(raw);
       if (!raw || Number.isNaN(prazo.getTime())) return "Todo ano";
-      const mes = MESES[prazo.getMonth()];
       const dia = tarefa.recurringMonthDay;
+      const mes = MESES[mesDaSerieAnual(prazo, dia)];
       if (dia === ULTIMO_DIA_UTIL) return `Todo ano, no último dia útil de ${mes}`;
       if (dia === ULTIMO_DIA_DO_MES) return `Todo ano, no último dia de ${mes}`;
       const n = dia && dia >= 1 && dia <= 31 ? dia : prazo.getDate();

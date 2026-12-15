@@ -53,6 +53,7 @@ import { etiquetasDoProjeto } from "@/lib/etiquetas-do-projeto";
 import { reduzirFoto } from "@/lib/foto-reduzida";
 import { SeletorDeCor } from "@/components/seletor-de-cor";
 import { prazoVencido, rotuloDoPrazo } from "@/lib/prazo";
+import { BandeiraSemExpediente } from "@/components/prazo-sem-expediente";
 
 type ProjectView = "lista" | "board" | "acompanhamento" | "gantt";
 
@@ -1037,8 +1038,11 @@ function ProjectDetail({
                         </option>
                       ))}
                     </select>
-                    <div className={`text-[11px] ${overdue ? "font-semibold text-destructive" : "text-muted-foreground"}`}>
+                    <div
+                      className={`flex items-center gap-1.5 whitespace-nowrap text-[11px] ${overdue ? "font-semibold text-destructive" : "text-muted-foreground"}`}
+                    >
                       {rotuloDoPrazo(t)}
+                      <BandeiraSemExpediente task={t} />
                     </div>
                     <div className="text-muted-foreground">
                       {assignee && (
@@ -1141,8 +1145,11 @@ function ProjectDetail({
                             </button>
                           </div>
                           <div className="flex items-center justify-between text-[10px] text-muted-foreground">
-                            <span className={overdue ? "font-semibold text-destructive" : ""}>
+                            <span
+                              className={`inline-flex items-center gap-1 ${overdue ? "font-semibold text-destructive" : ""}`}
+                            >
                               {rotuloDoPrazo(t, { day: "2-digit", month: "short" })}
+                              <BandeiraSemExpediente task={t} />
                             </span>
                             {assignee && (
                               <UserAvatar

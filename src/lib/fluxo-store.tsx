@@ -723,6 +723,22 @@ export function descartarPendencias(taskId: string): void {
 type GravacaoNaFila = { tarefa: Task; origem?: string; avisar: (() => void)[] };
 const filasDeTarefa = new Map<string, { atual: GravacaoNaFila; proxima: GravacaoNaFila | null }>();
 
+/**
+ * Resolve quando a gravação desta tarefa que está na fila — se houver — terminou.
+ *
+ * Para quem fala com o servidor sobre a tarefa logo depois de criá-la ou salvá-la
+ * (o "manter o prazo no fim de semana", 15/12/2026): o pedido não pode chegar
+ * antes da tarefa existir, nem antes do prazo novo. Espera um giro antes de olhar
+ * a fila porque `updateTask` grava de dentro do `setState`, que o React roda só
+ * depois do clique.
+ */
+export async function esperarGravacaoDaTarefa(taskId: string): Promise<void> {
+  await new Promise((r) => setTimeout(r, 0));
+  const fila = filasDeTarefa.get(taskId.toLowerCase());
+  if (!fila) return;
+  await new Promise<void>((r) => (fila.proxima ?? fila.atual).avisar.push(r));
+}
+
 /** Quando o banco confirmou a última gravação de cada tarefa. Ver `sincronizar`. */
 const confirmadaEm = new Map<string, number>();
 

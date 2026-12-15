@@ -31,6 +31,7 @@ import { perguntarComoExcluir } from "@/components/excluir-tarefa";
 import { SeloDoProjeto } from "@/components/selo-do-projeto";
 import { abrirClonarTarefa } from "@/components/clonar-tarefa";
 import { rotuloDoPrazo } from "@/lib/prazo";
+import { BandeiraSemExpediente } from "@/components/prazo-sem-expediente";
 import { DndContext, type UniqueIdentifier } from "@dnd-kit/core";
 import { arrayMove, SortableContext } from "@dnd-kit/sortable";
 import {
@@ -583,7 +584,12 @@ const LinhaDaVisao = memo(function LinhaDaVisao({
           {statusLabels[t.status]}
         </span>
       </td>
-      <td className="py-2 pr-3 text-xs text-muted-foreground">{fmtDue(t)}</td>
+      <td className="py-2 pr-3 text-xs text-muted-foreground">
+        <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+          {fmtDue(t)}
+          <BandeiraSemExpediente task={t} />
+        </span>
+      </td>
       <td className="py-2 pr-3 text-xs">{responsavel ?? "—"}</td>
       {colunas.map((c) => (
         <td key={c.id} className="py-1.5 pr-3">

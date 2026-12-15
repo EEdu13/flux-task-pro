@@ -10,8 +10,11 @@ import {
   ULTIMO_DIA_DO_MES,
   ULTIMO_DIA_UTIL,
   descreverRecorrencia,
+  mesDaSerieAnual,
   primeiraDataDaRegra,
 } from "@/lib/recorrencia";
+import { avisoDoDia, diaDaSerieAoMover } from "@/lib/prazo-sem-expediente";
+import { BandeiraComOpcoes, registrarPrazoMantido } from "@/components/prazo-sem-expediente";
 import { filesToAttachments, formatBytes, isImage, openAttachment } from "@/lib/attachments";
 import { BotaoRecadoDeVoz } from "@/components/recado-de-voz";
 import { BotaoGravarTela } from "@/components/gravar-tela";
@@ -304,6 +307,8 @@ interface DraftRow {
   datas: string[];
   checklist: ChecklistItem[];
   tags: string;
+  /** O dia ("yyyy-MM-dd") em que a pessoa escolheu manter o prazo no fim de semana ou feriado. */
+  prazoMantido?: string;
 }
 
 const rid = () => `d-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -531,7 +536,7 @@ export function InlineTaskCreator({
     // Recorrência conta a partir do prazo; sem prazo, não repete.
     const repete = row.recurring && !row.semPrazo;
     const est = parseHM(row.estimateHM);
-    createTask({
+    const id = createTask({
       title: row.title.trim(),
       description: row.description.trim() || undefined,
       sector: row.sector || currentUser.sector,
@@ -558,6 +563,8 @@ export function InlineTaskCreator({
       requireProof: row.requireProof || undefined,
       estimatedMinutes: est && est > 0 ? est : undefined,
     });
+    // "Manter como está" na bandeira da linha: vai para o histórico da tarefa criada.
+    if (!row.semPrazo && row.prazoMantido === row.dueDate) void registrarPrazoMantido(id);
     return true;
   };
 
@@ -858,8 +865,44 @@ export function InlineTaskCreator({
      seria um tipo novo a cada render, e o React remontaria o campo — o cursor
      sairia do título a cada letra digitada. */
 
-  const mesDoPrazo = (row: DraftRow) => (isoParaData(row.dueDate) ?? new Date()).getMonth();
+  /* O mês da série, não o do prazo: a anual de 31/12 passada para 02/01 pela
+     bandeira do fim de semana continua sendo de dezembro. */
+  const mesDoPrazo = (row: DraftRow) =>
+    mesDaSerieAnual(isoParaData(row.dueDate) ?? new Date(), row.recurringMonthDay);
   const diaDoPrazo = (row: DraftRow) => (isoParaData(row.dueDate) ?? new Date()).getDate();
+
+  /* Prazo num sábado, domingo ou feriado (15/12/2026): a bandeira violeta ao
+     lado da data, com as três saídas num balão. "Escolher dias" fica de fora:
+     ali cada dia foi marcado um a um no calendário. */
+  const bandeiraDaLinha = (row: DraftRow) => {
+    if (row.semPrazo || (row.recurring && row.modoDatas) || row.prazoMantido === row.dueDate) {
+      return null;
+    }
+    const regra = {
+      recurring: row.recurring,
+      frequency: row.frequency,
+      recurringWeekdays: row.recurringWeekdays,
+      recurringMonthDay: row.recurringMonthDay,
+    };
+    const sem = avisoDoDia(regra, row.dueDate);
+    if (!sem) return null;
+    return (
+      <BandeiraComOpcoes
+        dia={row.dueDate}
+        sem={sem}
+        regra={regra}
+        aoMover={(novo) => {
+          // A mensal/anual sem dia escolhido guarda o dia de sempre antes de mover.
+          const diaDaSerie = diaDaSerieAoMover(regra, row.dueDate);
+          update(row.id, {
+            dueDate: novo,
+            ...(diaDaSerie !== undefined ? { recurringMonthDay: diaDaSerie } : {}),
+          });
+        }}
+        aoManter={() => update(row.id, { prazoMantido: row.dueDate })}
+      />
+    );
+  };
 
   /** O prazo da primeira tarefa passa a seguir a regra de dia/mês escolhida. */
   const prazoPelaRegra = (frequencia: Frequency, dia: number | null, mes: number, row: DraftRow) =>
@@ -1788,6 +1831,7 @@ export function InlineTaskCreator({
                                   className="h-7 min-w-0 flex-1 border-transparent bg-transparent text-[11px] font-medium text-foreground hover:border-foreground/30"
                                 />
                               )}
+                              {bandeiraDaLinha(row)}
                               {/* A recorrência conta a partir do prazo: marcar
                                   "sem prazo" desliga a repetição da linha. */}
                               <label

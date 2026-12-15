@@ -857,6 +857,58 @@ export const estenderSerie = createServerFn({ method: "POST" })
   );
 
 /**
+ * "Manter como está": o prazo fica no sábado, domingo ou feriado, por decisão
+ * de alguém (15/12/2026). Não muda a tarefa: só deixa a linha no histórico,
+ * que é o que faz a janela da tarefa parar de perguntar por aquele dia — e diz
+ * a todos quem decidiu. Ver `prazo-sem-expediente.ts`.
+ *
+ * Decide quem muda o prazo (a mesma fechadura de `salvarTarefa`): o
+ * responsável, quem criou, a chefia e a gerência. O dia é o que está no banco,
+ * em Brasília; se ele não é mais um dia sem expediente, não há o que manter.
+ */
+export const manterPrazoSemExpediente = createServerFn({ method: "POST" })
+  .validator(
+    semIdentidade((e: { id: string }) => {
+      const id = guid(e?.id);
+      if (!id) throw new Error("Tarefa inválida");
+      return { id };
+    }),
+  )
+  .handler(
+    comSessao(async (eu, d: { id: string }): Promise<{ texto: string }> => {
+      const { permissaoNaTarefa } = await import("@/lib/permissoes.server");
+      const permissao = await permissaoNaTarefa(eu, d.id);
+      if (!permissao.ver) throw new Error("Você não tem acesso a esta tarefa.");
+
+      const { getPool, sql } = await import("@/integrations/db.server");
+      const pool = await getPool();
+      const linha = (
+        await pool
+          .request()
+          .input("id", sql.UniqueIdentifier, d.id)
+          .query(
+            `SELECT responsavel_id, prazo FROM gestor.tarefas WHERE id=@id AND arquivada_em IS NULL`,
+          )
+      ).recordset[0] as { responsavel_id: number; prazo: Date | null } | undefined;
+      if (!linha) throw new Error("Tarefa não encontrada.");
+      if (!permissao.conteudo && linha.responsavel_id !== eu) {
+        throw new Error("Só o responsável, quem criou, a chefia ou a gerência decidem o prazo.");
+      }
+      if (!linha.prazo) throw new Error("A tarefa não tem prazo.");
+
+      const { diaSemExpediente, textoDoPrazoMantido } = await import("@/lib/prazo-sem-expediente");
+      const dia = diaEmBrasilia(linha.prazo);
+      const sem = diaSemExpediente(dia);
+      if (!sem) throw new Error("O prazo já está num dia útil.");
+
+      const texto = textoDoPrazoMantido(dia, sem);
+      const { registrarNoHistorico } = await import("@/lib/historico.server");
+      await registrarNoHistorico(d.id, eu, [{ tipo: "editada", texto }]);
+      return { texto };
+    }),
+  );
+
+/**
  * Grava a tarefa — cria ou atualiza — com tudo que decorre dela: conclusão e
  * pontos, avisos, histórico, satélites da próxima ocorrência e etiquetas do
  * projeto. Devolve `null` quando era a próxima ocorrência e ela já existia.

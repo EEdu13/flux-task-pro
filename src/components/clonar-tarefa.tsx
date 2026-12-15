@@ -12,6 +12,11 @@ import { ETIQUETA_DE_PROJETO, normalizarEtiqueta } from "@/lib/etiquetas-do-proj
 import { dataParaIso } from "@/lib/data-iso";
 import { HORARIO_VALIDO } from "@/lib/prazo";
 import { descreverRecorrencia } from "@/lib/recorrencia";
+import { avisoDoDia, diaDaSerieAoMover } from "@/lib/prazo-sem-expediente";
+import {
+  AvisoDePrazoSemExpediente,
+  registrarPrazoMantido,
+} from "@/components/prazo-sem-expediente";
 import { formatHM, parseHM } from "@/lib/time-log";
 import type { Task } from "@/lib/fluxo-types";
 
@@ -146,6 +151,16 @@ function ClonarTarefaDialog({ tarefa, aoFechar }: { tarefa: Task; aoFechar: () =
   const [{ valor: recInicial, ateVencido }] = useState(() => recorrenciaDaOriginal(tarefa));
   const [rec, setRec] = useState<ValorDeRecorrencia>(recInicial);
   const [criando, setCriando] = useState(false);
+  /* Prazo num fim de semana ou feriado (15/12/2026): o mesmo quadro da janela
+     da tarefa. O "manter" vai para o histórico do clone depois de criado. */
+  const [prazoMantido, setPrazoMantido] = useState<string | null>(null);
+  const regraDoClone = {
+    recurring: tarefa.recurring && rec.recurring,
+    frequency: rec.frequency,
+    recurringWeekdays: rec.recurringWeekdays,
+    recurringMonthDay: rec.recurringMonthDay,
+  };
+  const semExpediente = avisoDoDia(regraDoClone, dia);
 
   const horaValida = HORARIO_VALIDO.test(hora) ? hora : "";
   const minutosEstimados = levarEstimativa ? parseHM(estimativa) : null;
@@ -212,6 +227,7 @@ function ClonarTarefaDialog({ tarefa, aoFechar }: { tarefa: Task; aoFechar: () =
       },
       { origem: `criou esta tarefa clonando "${tarefa.title}"`.slice(0, 500) },
     );
+    if (prazoMantido === dia && semExpediente) void registrarPrazoMantido(id);
     toast.success("Tarefa clonada", {
       description: "Está em A fazer.",
       action: { label: "Editar", onClick: () => openTask(id) },
@@ -308,6 +324,23 @@ function ClonarTarefaDialog({ tarefa, aoFechar }: { tarefa: Task; aoFechar: () =
                 );
               })}
             </div>
+            {semExpediente && (
+              <AvisoDePrazoSemExpediente
+                key={dia}
+                className="mt-2"
+                dia={dia}
+                sem={semExpediente}
+                regra={regraDoClone}
+                mantidoPor={prazoMantido === dia ? "" : null}
+                aoMover={(novo) => {
+                  const diaDaSerie = diaDaSerieAoMover(regraDoClone, dia);
+                  if (diaDaSerie !== undefined)
+                    setRec((r) => ({ ...r, recurringMonthDay: diaDaSerie }));
+                  setDia(novo);
+                }}
+                aoManter={() => setPrazoMantido(dia)}
+              />
+            )}
           </div>
 
           <div>

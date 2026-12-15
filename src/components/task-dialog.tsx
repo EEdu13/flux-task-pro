@@ -27,6 +27,17 @@ import { ReacoesDaTarefa } from "@/components/reacoes-da-tarefa";
 import { abrirAgradecer } from "@/components/mural/agradecer";
 import { dataParaIso, isoParaData } from "@/lib/data-iso";
 import { EditorDeRecorrencia } from "@/components/editor-de-recorrencia";
+import {
+  AvisoDePrazoSemExpediente,
+  registrarPrazoMantido,
+} from "@/components/prazo-sem-expediente";
+import {
+  avisoDoDia,
+  diaDaSerieAoMover,
+  diaDoPrazo,
+  quemManteve,
+  rotuloDoDia,
+} from "@/lib/prazo-sem-expediente";
 import { toast } from "sonner";
 import { HORARIO_VALIDO } from "@/lib/prazo";
 import { BotaoBonificar } from "@/components/recompensas/botao-bonificar";
@@ -80,6 +91,9 @@ export function TaskDialog() {
   const [semPrazo, setSemPrazo] = useState(false);
   /** "HH:mm" ou vazio. Com horário, o prazo vence nessa hora. */
   const [horario, setHorario] = useState("");
+  /* O dia ("yyyy-MM-dd") em que a pessoa escolheu "Manter como está" nesta
+     abertura, com o prazo num fim de semana ou feriado. Ver `manterPrazo`. */
+  const [prazoMantido, setPrazoMantido] = useState<string | null>(null);
   const [recurring, setRecurring] = useState(false);
   const [recurringUntil, setRecurringUntil] = useState<string>("");
   const [recurringWeekdays, setRecurringWeekdays] = useState<number[]>([]);
@@ -281,6 +295,7 @@ export function TaskDialog() {
     setMentions(v.mentions);
     setChecklistLocal(v.checklist);
     setFimDaSerie(null);
+    setPrazoMantido(null);
     checklistTocadoRef.current = false;
     valoresIniciaisRef.current = v;
     satelitesAplicadosRef.current = null;
@@ -621,6 +636,58 @@ export function TaskDialog() {
     }
   };
 
+  /* Prazo num sábado, domingo ou feriado (15/12/2026): o quadro violeta logo
+     abaixo do prazo, com as três saídas. Some com a tarefa concluída, com o
+     prazo que já passou e quando a regra da série escolheu o dia (diária,
+     semanal com o sábado marcado). Na tarefa que existe, espera o histórico
+     chegar: é nele que está o "manteve", e sem isso o quadro piscaria aberto. */
+  const regraDoForm = {
+    recurring: recurring && !semPrazo,
+    frequency,
+    recurringWeekdays,
+    recurringMonthDay,
+  };
+  const diaSalvo = editing ? diaDoPrazo(editing.dueDate) : null;
+  /* Quem só foi mencionado acompanha, mas não decide o prazo (a fechadura de
+     `salvarTarefa`): para ele fica a bandeira do cartão, sem os botões. */
+  const podeMudarPrazo =
+    !editing ||
+    editing.assigneeId === currentUser.id ||
+    podeMexerNoConteudo(editing, currentUser, users);
+  const semExpediente =
+    podeMudarPrazo && !semPrazo && status !== "concluida" && (!editing || editing.satellitesLoaded)
+      ? avisoDoDia(regraDoForm, dueDate)
+      : null;
+  /* Já decidido: agora, nesta janela, ou antes — a linha "manteve o prazo" do
+     histórico, quando o dia na tela é o que está gravado. */
+  const manteveAntes =
+    editing && dueDate === diaSalvo ? quemManteve(editing.activity, dueDate) : undefined;
+  const mantidoPor =
+    prazoMantido === dueDate
+      ? ""
+      : manteveAntes
+        ? (users.find((u) => u.id === manteveAntes.userId)?.name ?? "")
+        : null;
+
+  /* Mover troca o campo, e grava com o Salvar, como o resto da janela. Na
+     mensal e na anual sem dia escolhido, o dia de sempre vira regra antes:
+     senão a série inteira iria junto para o dia novo. */
+  const moverPrazo = (novo: string) => {
+    const diaDaSerie = diaDaSerieAoMover(regraDoForm, dueDate);
+    if (diaDaSerie !== undefined) setRecurringMonthDay(diaDaSerie);
+    setDueDate(novo);
+    if (editing) toast.info(`Prazo em ${rotuloDoDia(novo)}. Salve para gravar.`);
+  };
+
+  /* Manter é decisão, e vai para o histórico — é o que faz a janela não
+     perguntar de novo, e mostra a todos quem decidiu. Com o dia que já está
+     gravado, vai na hora; na criação, ou com o dia trocado agora, vai depois do
+     Salvar (ver `handleSubmit`). */
+  const manterPrazo = () => {
+    setPrazoMantido(dueDate);
+    if (editing && dueDate === diaSalvo) void registrarPrazoMantido(editing.id);
+  };
+
   const assignables = visibleUsersForAssign();
   /* Título, descrição, "exigir comprovante" e excluir: quem criou, o
      supervisor de quem criou ou de quem é responsável, e a gerência — a regra
@@ -848,8 +915,17 @@ export function TaskDialog() {
     /* O checklist sobe junto, nos dois caminhos. Era o que faltava na tarefa
        existente: `updateTask` recebia só os campos do formulário, e a lista
        dependia de ter sido gravada aos poucos por outra via. */
-    if (editing) updateTask(editing.id, { ...payload, checklist: checklistLocal });
-    else createTask({ ...payload, checklist: checklistLocal });
+    let id: string;
+    if (editing) {
+      updateTask(editing.id, { ...payload, checklist: checklistLocal });
+      id = editing.id;
+    } else {
+      id = createTask({ ...payload, checklist: checklistLocal });
+    }
+    /* O "Manter como está" que ainda não foi para o histórico: o da criação e
+       o de um dia trocado nesta abertura. Só se o dia continua o mantido. */
+    const manterDepois = !editing || dueDate !== diaSalvo;
+    if (prazoIso && prazoMantido === dueDate && manterDepois) void registrarPrazoMantido(id);
     /* Salvou: não há mais nada pendente. Zerar aqui é o que permite fechar sem
        o diálogo perguntar, e evita que o bloqueio de rota dispare na navegação
        logo em seguida. */
@@ -1211,6 +1287,20 @@ export function TaskDialog() {
                   )}
                 </div>
               </Field>
+              {/* Prazo num fim de semana ou feriado: as duas colunas, logo
+                  abaixo do prazo — os três botões não cabem em meia. */}
+              {semExpediente && (
+                <AvisoDePrazoSemExpediente
+                  key={dueDate}
+                  className="col-span-2"
+                  dia={dueDate}
+                  sem={semExpediente}
+                  regra={regraDoForm}
+                  mantidoPor={mantidoPor}
+                  aoMover={moverPrazo}
+                  aoManter={manterPrazo}
+                />
+              )}
               <Field label="Tags (separadas por vírgula)">
                 <CampoDeTags valor={tags} aoMudar={setTags} />
               </Field>

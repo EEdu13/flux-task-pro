@@ -6,6 +6,7 @@ import {
   ULTIMO_DIA_DO_MES,
   ULTIMO_DIA_UTIL,
   descreverRecorrencia,
+  mesDaSerieAnual,
   primeiraDataDaRegra,
 } from "@/lib/recorrencia";
 import { freqLabels, SEM_RECORRENCIA, type Frequency } from "@/lib/fluxo-types";
@@ -215,7 +216,9 @@ export function EditorDeRecorrencia({
           <div className="mt-1.5 flex flex-wrap items-center gap-2">
             {frequency === "anual" && (
               <select
-                value={(isoParaData(prazo) ?? new Date()).getMonth()}
+                /* O mês da série, não o do prazo: a anual de 31/12 passada
+                   para 02/01 (fim de semana) continua sendo de dezembro. */
+                value={mesDaSerieAnual(isoParaData(prazo) ?? new Date(), recurringMonthDay)}
                 onChange={(e) => {
                   const mes = Number(e.target.value);
                   const atual = isoParaData(prazo) ?? new Date();
@@ -243,7 +246,7 @@ export function EditorDeRecorrencia({
                 // O prazo acompanha a regra: escolher "último dia útil"
                 // com o prazo em hoje criaria a primeira no dia errado.
                 if (dia !== null) {
-                  const mes = (isoParaData(prazo) ?? new Date()).getMonth();
+                  const mes = mesDaSerieAnual(isoParaData(prazo) ?? new Date(), recurringMonthDay);
                   aoMudarPrazo(
                     dataParaIso(
                       primeiraDataDaRegra(frequency === "anual" ? "anual" : "mensal", dia, mes),

@@ -20,6 +20,7 @@ import { UserAvatar } from "@/components/user-avatar";
 import { confirmar } from "@/components/confirm-dialog";
 import { CampoData } from "@/components/campo-data";
 import { SEM_PRAZO, porPrazo, rotuloDoPrazo } from "@/lib/prazo";
+import { BandeiraSemExpediente } from "@/components/prazo-sem-expediente";
 import { toast } from "sonner";
 import { ehChefeDe } from "@/lib/permissoes";
 import { semAcento } from "@/lib/texto-busca";
@@ -568,6 +569,7 @@ function UserTasksDrawer({
                                       ? `Prazo ${rotuloDoPrazo(t, { day: "2-digit", month: "short" })}`
                                       : SEM_PRAZO}
                                   </span>
+                                  <BandeiraSemExpediente task={t} />
                                   {t.tags.length > 0 && (
                                     <span className="truncate">· {t.tags.join(", ")}</span>
                                   )}

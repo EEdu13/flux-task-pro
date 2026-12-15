@@ -7,6 +7,7 @@ import { ehChefeDe } from "@/lib/permissoes";
 import { toast } from "sonner";
 import { TravaScroll } from "@/components/trava-scroll";
 import { porPrazo, rotuloDoPrazo } from "@/lib/prazo";
+import { BandeiraSemExpediente } from "@/components/prazo-sem-expediente";
 import { UserAvatar } from "@/components/user-avatar";
 
 /**
@@ -352,7 +353,8 @@ export function TeamDelegatePanel() {
                                   <div className="truncate font-medium">{t.title}</div>
                                   <div className="mt-0.5 flex items-center justify-between text-[10px] text-muted-foreground">
                                     <span>{statusLabels[t.status]}</span>
-                                    <span>
+                                    <span className="inline-flex items-center gap-1">
+                                      <BandeiraSemExpediente task={t} />
                                       {rotuloDoPrazo(t, { day: "2-digit", month: "2-digit" })}
                                     </span>
                                   </div>
