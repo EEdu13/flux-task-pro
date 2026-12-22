@@ -118,7 +118,7 @@ const GLOSSARIO = [
       ...DEPARTMENT_ROOMS.map((r) => r.label),
     ]
       .map((t) => t.trim())
-      // "CONTÁBIL/FISCAL" é maiúscula só na tela; como vocabulário ela atrapalha.
+      // Nome todo em maiúsculas é coisa de tela; como vocabulário ele atrapalha.
       // Sigla curta (TI, PCP, DHO) continua como é.
       .map((t) =>
         t.length > 4 && t === t.toUpperCase() ? t.charAt(0) + t.slice(1).toLowerCase() : t,

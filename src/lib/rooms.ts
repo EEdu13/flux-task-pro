@@ -11,29 +11,29 @@ export interface DepartmentRoom {
  *
  * Daí duas regras que não são estilo:
  *
- * 1. Sem acento, sem barra, sem espaço. "CONTÁBIL/FISCAL" na URL viraria
- *    `/salas/contabil/fiscal` — outra rota, que não existe.
+ * 1. Sem acento, sem barra, sem espaço. Um setor "CONTÁBIL/FISCAL" na URL
+ *    viraria `/salas/contabil/fiscal` — outra rota, que não existe.
  *
  * 2. SEM HÍFEN. O hífen já tem dono: `rotuloDaSala`, abaixo, monta o rótulo com
  *    `roomName.split("-")`, tratando o que vem antes como o departamento e o
  *    que vem depois como o número da sala. Um `contabil-fiscal` seria lido como
  *    "departamento contabil, Sala fiscal".
  *
- * O `sector` casa com `perfis.setor`, que é o slug de `setorParaId()`. Para
- * "CONTÁBIL/FISCAL" aquela função tira a barra e devolve `contabilfiscal` —
- * por isso o id aqui é esse, e não um inventado: no dia em que a IAM passar a
- * ter o setor, os dois lados já se encontram.
+ * O `sector` casa com `perfis.setor`, que é o slug de `setorParaId()` — é com
+ * ele que o "Ligar para" do Ctrl+K escolhe a sala da pessoa. Por isso o id sai
+ * daquela função, e não de um nome inventado: "QUALIDADE" → `qualidade`,
+ * "FROTAS" → `frotas`.
+ *
+ * 21/12/2026: a sala CONTÁBIL/FISCAL (`contabilfiscal`) saiu e deu lugar à
+ * Qualidade; a Frotas entrou logo depois. O que ficou gravado com o nome
+ * antigo (atas, reuniões) guarda o próprio título e não depende desta lista.
  */
 export const DEPARTMENT_ROOMS: DepartmentRoom[] = [
   { name: "diretoria", label: "Diretoria", desc: "Sala da diretoria", sector: "diretoria" },
   { name: "financeiro", label: "Financeiro", desc: "Sala do time financeiro", sector: "financeiro" },
   { name: "controladoria", label: "Controladoria", desc: "Sala da controladoria", sector: "controladoria" },
-  {
-    name: "contabilfiscal",
-    label: "CONTÁBIL/FISCAL",
-    desc: "Sala do time contábil e fiscal",
-    sector: "contabilfiscal",
-  },
+  { name: "qualidade", label: "Qualidade", desc: "Sala do time de qualidade", sector: "qualidade" },
+  { name: "frotas", label: "Frotas", desc: "Sala do time de frotas", sector: "frotas" },
   { name: "ti", label: "TI", desc: "Sala de Tecnologia da Informação", sector: "ti" },
   { name: "rh", label: "RH", desc: "Sala de Recursos Humanos", sector: "rh" },
   { name: "dho", label: "DHO", desc: "Desenvolvimento Humano e Organizacional", sector: "dho" },
