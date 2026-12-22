@@ -340,6 +340,9 @@ export const sectors = [
   // 20/10/2026: setores novos no organograma.
   { id: "contabil", name: "Contábil", color: "oklch(0.74 0.13 75)" },
   { id: "qualidade-florestal", name: "Qualidade Florestal", color: "oklch(0.70 0.16 150)" },
+  // 22/12/2026: já existia no organograma (e na sala Suprimentos), faltava aqui —
+  // a tela mostrava o id cru "suprimentos", sem cor.
+  { id: "suprimentos", name: "Suprimentos", color: "oklch(0.67 0.14 120)" },
   { id: "sem-setor", name: "Sem setor", color: "oklch(0.60 0.02 260)" },
 ];
 

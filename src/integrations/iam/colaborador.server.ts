@@ -70,6 +70,7 @@ export function setorParaId(bruto: string | null | undefined): string {
     CONTABILFISCAL: "contabil",
     "CONTABIL FISCAL": "contabil",
     "QUALIDADE FLORESTAL": "qualidade-florestal",
+    SUPRIMENTOS: "suprimentos",
     OPERACIONAL: "campo",
   };
   return mapa[n] ?? n.toLowerCase().replace(/\s+/g, "-");
