@@ -42,6 +42,15 @@ export const DEPARTMENT_ROOMS: DepartmentRoom[] = [
 ];
 
 /**
+ * A Diretoria e as salas numeradas dela ("diretoria-2"). Ela é sempre privada,
+ * e desde 22/12/2026 só entram os gerentes e quem eles convidam — ver
+ * `isRoomMember` (db.server) e `getRoomAccess`.
+ */
+export function isDiretoriaRoom(roomName: string): boolean {
+  return roomName === "diretoria" || roomName.startsWith("diretoria-");
+}
+
+/**
  * "financeiro-2" → "Financeiro · Sala 2"; "financeiro" → "Financeiro · Sala 1".
  *
  * Usado pela sala do time e pela do convidado por link — o visitante via o

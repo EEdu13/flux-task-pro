@@ -1,4 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
+import { isDiretoriaRoom } from "@/lib/rooms";
 
 type RoomCallStatus = "ringing" | "accepted" | "declined" | "missed";
 
@@ -291,20 +292,31 @@ async function salasDosSetores(sectors: string[]) {
     req.input(`n${i}`, sql.NVarChar, n);
     return `@n${i}`;
   });
-  const states = (
+  /* Na mesma ida ao banco, as salas da Diretoria com convite ou pedido para
+     entrar de mais de 2 minutos: são as candidatas à limpeza do fim (ver lá).
+     Uma consulta a mais aqui custaria uma volta ao banco a cada 2 s. */
+  req.input("convite_ms", sql.Int, SALA_VAZIA_REABRE_EM_MS);
+  const lido =
     placeholders.length > 0
-      ? (
-          await req.query(
-            `SELECT sala AS room_name, privada AS is_private, atualizada_em AS updated_at
-               FROM gestor.salas WHERE sala IN (${placeholders.join(",")})`,
-          )
-        ).recordset
-      : []
-  ) as {
+      ? await req.query(
+          `SELECT sala AS room_name, privada AS is_private, atualizada_em AS updated_at
+             FROM gestor.salas WHERE sala IN (${placeholders.join(",")});
+           SELECT sala FROM gestor.sala_participantes
+            WHERE (sala = N'diretoria' OR sala LIKE N'diretoria-%')
+              AND entrou_em < DATEADD(millisecond, -@convite_ms, SYSDATETIMEOFFSET())
+           UNION
+           SELECT sala FROM gestor.sala_pedidos_de_entrada
+            WHERE (sala = N'diretoria' OR sala LIKE N'diretoria-%')
+              AND em < DATEADD(millisecond, -@convite_ms, SYSDATETIMEOFFSET());`,
+        )
+      : null;
+  const recordsets = (lido?.recordsets ?? []) as unknown as unknown[][];
+  const states = (recordsets[0] ?? []) as {
     room_name: string;
     is_private: boolean;
     updated_at: Date | null;
   }[];
+  const diretoriaComConvite = ((recordsets[1] ?? []) as { sala: string }[]).map((l) => l.sala);
 
   const privacyMap = new Map<string, boolean>(states.map((s) => [s.room_name, !!s.is_private]));
   const now = Date.now();
@@ -411,6 +423,50 @@ async function salasDosSetores(sectors: string[]) {
       for (const r of paraAbrir) r.isPrivate = false;
     } catch (e) {
       console.warn("[salas] não reabri as salas vazias:", (e as Error)?.message);
+    }
+  }
+
+  /* Diretoria: o convite vale para a reunião (22/12/2026). Com a sala vazia,
+     a lista de convidados e os pedidos para entrar são apagados, como nas
+     outras salas privadas quando reabrem. A diferença é que ela continua
+     privada, e os gerentes não dependem da lista (`isRoomMember`).
+
+     Os 2 minutos poupam o convite recém-feito, com o gerente ainda entrando.
+     Só se limpa sala que se SABE vazia: sem a lista do LiveKit, ou sem
+     resposta dele para a sala, nada é apagado. A "diretoria-2" vazia não está
+     em `bySector`, que só traz as numeradas no ar, e por isso "fora do ar"
+     conta como vazia. */
+  const noAr = liveRooms;
+  if (diretoriaComConvite.length > 0 && noAr) {
+    const pessoasNaSala = new Map(
+      Object.values(bySector)
+        .flat()
+        .map((r) => [r.name, r.participants.length]),
+    );
+    const vazias = diretoriaComConvite.filter(
+      (sala) => !semResposta.has(sala) && (!noAr.has(sala) || pessoasNaSala.get(sala) === 0),
+    );
+    if (vazias.length > 0) {
+      try {
+        const limpar = pool.request();
+        limpar.input("convite_ms", sql.Int, SALA_VAZIA_REABRE_EM_MS);
+        const lista = vazias
+          .map((sala, i) => {
+            limpar.input(`d${i}`, sql.NVarChar, sala);
+            return `@d${i}`;
+          })
+          .join(",");
+        await limpar.query(
+          `DELETE FROM gestor.sala_participantes
+            WHERE sala IN (${lista})
+              AND entrou_em < DATEADD(millisecond, -@convite_ms, SYSDATETIMEOFFSET());
+           DELETE FROM gestor.sala_pedidos_de_entrada
+            WHERE sala IN (${lista})
+              AND em < DATEADD(millisecond, -@convite_ms, SYSDATETIMEOFFSET());`,
+        );
+      } catch (e) {
+        console.warn("[salas] não limpei os convites da diretoria:", (e as Error)?.message);
+      }
     }
   }
   return { bySector };
@@ -732,10 +788,6 @@ export const encerrarLigacao = createServerFn({ method: "POST" })
 
 // ================= Room privacy / membership / knocks =================
 
-function isDiretoriaRoom(roomName: string): boolean {
-  return roomName === "diretoria" || roomName.startsWith("diretoria-");
-}
-
 export const getRoomAccess = createServerFn({ method: "POST" })
   .validator((input: { roomName: string }) => ({
     roomName: sanitizeRoomName(input?.roomName),
@@ -761,8 +813,12 @@ export const getRoomAccess = createServerFn({ method: "POST" })
     }
     const isPrivate = forcePrivate || !!isPrivateState;
 
-    // Sala privada e vazia: admite o primeiro a chegar como membro.
-    if (isPrivate && !member) {
+    /* Sala privada e vazia: admite o primeiro a chegar como membro.
+       A Diretoria não (22/12/2026): lá entram os gerentes, que `isRoomMember`
+       já conta como membros, e quem eles convidam. Os outros batem na porta.
+       Era esta linha que tinha posto dez pessoas de outros setores na lista
+       dela, cada uma por ter chegado com a sala vazia. */
+    if (isPrivate && !member && !forcePrivate) {
       const apiKey = process.env.LIVEKIT_API_KEY;
       const apiSecret = process.env.LIVEKIT_API_SECRET;
       const wsUrl = process.env.LIVEKIT_URL;

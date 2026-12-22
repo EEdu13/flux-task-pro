@@ -30,9 +30,15 @@ import { abrirReservaDeSala } from "@/components/reserva-de-sala-modal";
 import { abrirConversor } from "@/components/conversor/abrir";
 import { CONVERSOR_ABERTO } from "@/lib/estrutura-liberada";
 import { useTemEstrutura } from "@/lib/estrutura-cliente";
-import { DEPARTMENT_ROOMS } from "@/lib/rooms";
+import { DEPARTMENT_ROOMS, isDiretoriaRoom } from "@/lib/rooms";
 import { useCallInviter } from "@/lib/call-inviter-context";
 import { toast } from "sonner";
+
+/** A sala do setor, para o "Ligar para". A Diretoria nunca: ela é restrita. */
+function salaDoSetor(setor: string | undefined) {
+  if (!setor) return undefined;
+  return DEPARTMENT_ROOMS.find((r) => r.sector === setor && !isDiretoriaRoom(r.name));
+}
 
 function readAllNotesForUser(userId: string): { id: string; title: string; snippet: string }[] {
   if (typeof window === "undefined") return [];
@@ -120,6 +126,9 @@ export function CommandPalette() {
   );
 
   if (!open) return null;
+
+  // A sala de quem liga, para o "Ligar para" de quem não tem sala no setor.
+  const minhaSala = salaDoSetor(currentUser.sector);
 
   const go = (fn: () => void) => {
     setOpen(false);
@@ -355,23 +364,33 @@ export function CommandPalette() {
               heading="Ligar para"
               className="mb-1 [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:text-[10px] [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:uppercase [&_[cmdk-group-heading]]:tracking-wider [&_[cmdk-group-heading]]:text-muted-foreground"
             >
+              {/* Todas as pessoas. Havia um `.slice(0, 40)`: a lista vem em ordem
+                  de nome, e quem ficava depois da 40ª nunca aparecia na busca. */}
               {users
                 .filter((u) => u.id !== currentUser.id)
-                .slice(0, 40)
                 .map((u) => {
-                  const sectorRoom =
-                    DEPARTMENT_ROOMS.find((r) => r.sector === u.sector) ?? DEPARTMENT_ROOMS[0];
+                  /* A sala do setor de quem atende; sem ela, a de quem liga; sem
+                     nenhuma das duas, a pessoa escolhe em Salas Online. Antes,
+                     sem sala no setor, caía na primeira da lista: a Diretoria,
+                     restrita (21/12/2026). */
+                  const sala = salaDoSetor(u.sector) ?? minhaSala;
+                  const primeiroNome = u.name.split(" ")[0];
                   return (
                     <PaletteItem
                       key={`call-${u.id}`}
                       icon={Phone}
                       label={`Ligar para ${u.name}`}
-                      hint={sectorRoom.label}
+                      hint={sala?.label ?? "Escolher a sala"}
                       keywords={["ligar", "chamar", u.sector]}
                       onSelect={() =>
                         go(() => {
-                          askInvite(u.id, sectorRoom.name, sectorRoom.label);
-                          toast.success(`Chamando ${u.name.split(" ")[0]}…`);
+                          if (sala) {
+                            askInvite(u.id, sala.name, sala.label);
+                            toast.success(`Chamando ${primeiroNome}…`);
+                          } else {
+                            navigate({ to: "/salas" });
+                            toast.info(`Escolha a sala e chame ${primeiroNome} pelo cartão dela.`);
+                          }
                         })
                       }
                     />

@@ -2,6 +2,7 @@
 // Substitui o supabaseAdmin nas operações de sala e chamada — banco 100% próprio.
 // Carregue dentro dos handlers: const db = await import("@/integrations/db.server");
 import sql from "mssql";
+import { isDiretoriaRoom } from "@/lib/rooms";
 
 let poolPromise: Promise<sql.ConnectionPool> | null = null;
 
@@ -163,6 +164,19 @@ export async function getRoomIsPrivate(
 }
 
 /** É participante da sala? */
+/**
+ * Quem pode entrar na sala privada: quem está na lista dela e, na Diretoria,
+ * também os gerentes (`perfis.papel = 'gerente'`, a mesma marca que libera o
+ * `purgeAllRooms`).
+ *
+ * Os gerentes não precisam de linha na lista (22/12/2026). Antes a Diretoria
+ * admitia o primeiro que chegasse com ela vazia, e a lista nunca era limpa: dez
+ * pessoas de outros setores tinham entrada livre, e dos três gerentes só um.
+ * Agora só entram os gerentes e quem eles convidam, e o convite vale para a
+ * reunião — ver `salasDosSetores`. Todas as portas da sala privada (token,
+ * convite, privacidade, pedido para entrar, link de visitante) perguntam aqui,
+ * então a regra mora num lugar só.
+ */
 export async function isRoomMember(
   pool: sql.ConnectionPool,
   roomName: string,
@@ -172,9 +186,13 @@ export async function isRoomMember(
     .request()
     .input("sala", sql.NVarChar, roomName)
     .input("pessoa", sql.Int, pessoaId)
+    .input("diretoria", sql.Bit, isDiretoriaRoom(roomName))
     .query(
-      `SELECT TOP 1 1 AS achou FROM gestor.sala_participantes
-        WHERE sala=@sala AND pessoa_id=@pessoa`,
+      `SELECT CASE WHEN EXISTS (SELECT 1 FROM gestor.sala_participantes
+                                 WHERE sala=@sala AND pessoa_id=@pessoa)
+                     OR (@diretoria = 1 AND EXISTS (SELECT 1 FROM gestor.perfis
+                                                     WHERE pessoa_id=@pessoa AND papel=N'gerente'))
+                   THEN 1 ELSE 0 END AS achou`,
     );
-  return r.recordset.length > 0;
+  return r.recordset[0]?.achou === 1;
 }
