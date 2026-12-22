@@ -102,7 +102,7 @@ export function EnqueteDoPost({
                 />
                 <div className="relative flex items-center gap-2 px-3 py-1.5 text-sm">
                   {minha && <Check className="h-3.5 w-3.5 shrink-0 text-primary" />}
-                  <span className={`min-w-0 flex-1 truncate ${minha ? "font-semibold" : ""}`}>
+                  <span className={`min-w-0 flex-1 break-words ${minha ? "font-semibold" : ""}`}>
                     {o.texto}
                   </span>
                   <span className="shrink-0 tabular-nums text-xs font-semibold">{pct}%</span>

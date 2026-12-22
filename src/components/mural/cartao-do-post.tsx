@@ -758,7 +758,9 @@ export function CartaoDoPost({
               </div>
             )}
             {(post.comunicado || post.tipo === "evento") && post.titulo && (
-              <h3 className="mt-3 font-display text-lg font-bold leading-snug">{post.titulo}</h3>
+              <h3 className="mt-3 break-words font-display text-lg font-bold leading-snug">
+                {post.titulo}
+              </h3>
             )}
             <TextoDoPost
               texto={post.texto}
@@ -918,6 +920,12 @@ function PessoasEmDestaque({
   );
 }
 
+/**
+ * Largura do `GrupoAbracado`: fotos de 160px encavaladas em 78px, até 5 (ver
+ * `FotoDoGrupo`). Fica aqui porque importar de lá traria o three.js junto.
+ */
+const larguraDoGrupo = (pessoas: number) => 160 + (Math.min(pessoas, 5) - 1) * 82;
+
 /** Monta os filhos só depois de hidratar: o servidor não tem WebGL. */
 function SoNoNavegador({ children }: { children: React.ReactNode }) {
   const [montado, setMontado] = useState(false);
@@ -974,6 +982,11 @@ function BannerDaConquista({
             return setor ? todos.filter((u) => u.sector === setor.id).map((u) => u.id) : [];
           })();
   const timeAbracado = equipe.length > 1;
+  const pessoasEmDestaque = homenageados.length > 0 && (
+    <div className="mb-3">
+      <PessoasEmDestaque ids={homenageados} users={users} nomeDe={nomeDe} selo={s?.emoji ?? "🏅"} />
+    </div>
+  );
   return (
     <div
       className={`relative -mx-4 -mt-4 overflow-hidden bg-gradient-to-br px-5 pb-5 pt-4 ${fundo}`}
@@ -1006,52 +1019,61 @@ function BannerDaConquista({
         <span className="ml-auto">{menu}</span>
       </div>
 
-      <div className="relative mt-3 grid items-end gap-4 sm:grid-cols-[minmax(0,1fr)_auto]">
-        <div className="min-w-0">
-          {homenageados.length > 0 && (
-            <div className="mb-3">
-              <PessoasEmDestaque
-                ids={homenageados}
-                users={users}
-                nomeDe={nomeDe}
-                selo={s?.emoji ?? "🏅"}
-              />
-            </div>
-          )}
-          {titulo && (
-            <h3 className="font-display text-xl font-extrabold leading-snug tracking-tight">
-              {titulo}
-            </h3>
-          )}
-          <TextoDoPost
-            texto={texto}
-            users={users as never}
-            className="mt-1 text-sm leading-relaxed text-foreground/80"
-          />
-        </div>
-        <div className={`hidden shrink-0 sm:block ${timeAbracado ? "h-36" : "h-36 w-36"}`}>
-          {timeAbracado ? (
-            <SoNoNavegador>
-              <Suspense fallback={null}>
-                <GrupoAbracado pessoas={equipe} className="h-36" />
-              </Suspense>
-            </SoNoNavegador>
-          ) : pessoa ? (
-            <SoNoNavegador>
-              <Suspense fallback={null}>
-                <AvatarComemorando pessoa={pessoa} className="h-36 w-36" />
-              </Suspense>
-            </SoNoNavegador>
-          ) : (
-            <motion.span
-              aria-hidden
-              className="grid h-36 w-36 select-none place-items-center text-[96px] leading-none drop-shadow-[0_10px_18px_rgba(0,0,0,0.18)]"
-              animate={{ y: [0, -6, 0], rotate: [-3, 3, -3] }}
-              transition={{ duration: 4, repeat: Infinity, ease: "easeInOut" }}
-            >
-              {s?.emoji ?? "🏆"}
-            </motion.span>
-          )}
+      {/* O time abraçado tem largura fixa (até 488px). Ao lado do texto numa grade, ele
+          deixava o texto com o que sobrasse: no notebook, uma letra por linha
+          (22/12/2026). Por isso, no time: as pessoas usam a largura toda, o texto tem
+          mínimo de 18rem e os bonecos descem quando não cabem ao lado. O boneco de uma
+          pessoa só segue a mesma ideia: some quando o texto ficaria com menos de 14rem.
+          Quem decide é a largura do CARTÃO (`@container`), não a da janela: a barra
+          lateral muda o espaço sem mudar a janela. */}
+      <div className="@container relative mt-3">
+        {timeAbracado && pessoasEmDestaque}
+        <div className="flex flex-wrap items-end gap-4">
+          <div className={`min-w-0 ${timeAbracado ? "flex-[1_1_18rem]" : "flex-[1_1_14rem]"}`}>
+            {!timeAbracado && pessoasEmDestaque}
+            {titulo && (
+              <h3 className="break-words font-display text-xl font-extrabold leading-snug tracking-tight">
+                {titulo}
+              </h3>
+            )}
+            <TextoDoPost
+              texto={texto}
+              users={users as never}
+              className="mt-1 text-sm leading-relaxed text-foreground/80"
+            />
+          </div>
+          <div
+            className={
+              timeAbracado
+                ? "mx-auto hidden h-36 shrink-0 @min-[31rem]:block"
+                : "hidden h-36 w-36 shrink-0 @min-[24rem]:block"
+            }
+            // Largura já reservada: as fotos chegam depois, e sem isto o texto pularia.
+            style={timeAbracado ? { width: larguraDoGrupo(equipe.length) } : undefined}
+          >
+            {timeAbracado ? (
+              <SoNoNavegador>
+                <Suspense fallback={null}>
+                  <GrupoAbracado pessoas={equipe} className="h-36" />
+                </Suspense>
+              </SoNoNavegador>
+            ) : pessoa ? (
+              <SoNoNavegador>
+                <Suspense fallback={null}>
+                  <AvatarComemorando pessoa={pessoa} className="h-36 w-36" />
+                </Suspense>
+              </SoNoNavegador>
+            ) : (
+              <motion.span
+                aria-hidden
+                className="grid h-36 w-36 select-none place-items-center text-[96px] leading-none drop-shadow-[0_10px_18px_rgba(0,0,0,0.18)]"
+                animate={{ y: [0, -6, 0], rotate: [-3, 3, -3] }}
+                transition={{ duration: 4, repeat: Infinity, ease: "easeInOut" }}
+              >
+                {s?.emoji ?? "🏆"}
+              </motion.span>
+            )}
+          </div>
         </div>
       </div>
     </div>

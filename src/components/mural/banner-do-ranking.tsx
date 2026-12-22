@@ -246,55 +246,59 @@ export function BannerDoRanking({
       </div>
 
       {titulo && (
-        <h3 className="relative mt-3 font-display text-xl font-extrabold leading-snug tracking-tight">
+        <h3 className="relative mt-3 break-words font-display text-xl font-extrabold leading-snug tracking-tight">
           {titulo}
         </h3>
       )}
       {intro && <p className="relative mt-1 text-sm leading-relaxed text-foreground/80">{intro}</p>}
 
-      <div className="relative mt-4 grid gap-4 md:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
-        {/* pódio com confete */}
-        <div className="relative rounded-xl bg-white/45 px-2 pt-3 dark:bg-white/5">
-          <Confete />
-          <div className="relative flex items-end justify-center gap-2">
-            {podio.map((c) => (
-              <NoPodio key={c.pos} c={c} users={users} />
-            ))}
+      {/* Pódio e lista lado a lado só quando o CARTÃO comporta (22/12/2026): pela largura
+          da janela, a barra lateral aberta espremia os dois. */}
+      <div className="@container relative mt-4">
+        <div className="grid gap-4 @min-[36rem]:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
+          {/* pódio com confete */}
+          <div className="relative rounded-xl bg-white/45 px-2 pt-3 dark:bg-white/5">
+            <Confete />
+            <div className="relative flex items-end justify-center gap-2">
+              {podio.map((c) => (
+                <NoPodio key={c.pos} c={c} users={users} />
+              ))}
+            </div>
           </div>
-        </div>
 
-        {/* 4º ao 10º */}
-        {resto.length > 0 && (
-          <ol className="flex flex-col justify-center gap-1">
-            {resto.map((c, i) => {
-              const u = c.id ? users.find((x) => x.id === c.id) : undefined;
-              return (
-                <motion.li
-                  key={c.pos}
-                  initial={{ opacity: 0, x: 12 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  transition={{ delay: 0.15 + i * 0.07 }}
-                  className="flex items-center gap-2 rounded-lg bg-white/70 px-2.5 py-1.5 shadow-sm dark:bg-white/5"
-                >
-                  <span className="w-6 shrink-0 text-center text-xs font-black text-foreground/50">
-                    {c.pos}º
-                  </span>
-                  <UserAvatar
-                    nome={c.nome}
-                    iniciais={u?.avatar ?? iniciais(c.nome)}
-                    className="h-7 w-7 shrink-0 text-[10px]"
-                  />
-                  <span className="min-w-0 flex-1 truncate text-[13px] font-semibold" title={c.nome}>
-                    {curto(c.nome)}
-                  </span>
-                  <span className="shrink-0 text-xs font-bold tabular-nums text-teal-700 dark:text-teal-300">
-                    {c.valor}
-                  </span>
-                </motion.li>
-              );
-            })}
-          </ol>
-        )}
+          {/* 4º ao 10º */}
+          {resto.length > 0 && (
+            <ol className="flex flex-col justify-center gap-1">
+              {resto.map((c, i) => {
+                const u = c.id ? users.find((x) => x.id === c.id) : undefined;
+                return (
+                  <motion.li
+                    key={c.pos}
+                    initial={{ opacity: 0, x: 12 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    transition={{ delay: 0.15 + i * 0.07 }}
+                    className="flex items-center gap-2 rounded-lg bg-white/70 px-2.5 py-1.5 shadow-sm dark:bg-white/5"
+                  >
+                    <span className="w-6 shrink-0 text-center text-xs font-black text-foreground/50">
+                      {c.pos}º
+                    </span>
+                    <UserAvatar
+                      nome={c.nome}
+                      iniciais={u?.avatar ?? iniciais(c.nome)}
+                      className="h-7 w-7 shrink-0 text-[10px]"
+                    />
+                    <span className="min-w-0 flex-1 truncate text-[13px] font-semibold" title={c.nome}>
+                      {curto(c.nome)}
+                    </span>
+                    <span className="shrink-0 text-xs font-bold tabular-nums text-teal-700 dark:text-teal-300">
+                      {c.valor}
+                    </span>
+                  </motion.li>
+                );
+              })}
+            </ol>
+          )}
+        </div>
       </div>
 
       {fecho && <p className="relative mt-3 text-sm font-medium text-foreground/80">{fecho}</p>}

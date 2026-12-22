@@ -71,7 +71,8 @@ export function EventoDoPost({
         </span>
         <span className="font-display text-xl font-bold leading-tight">{inicio.getDate()}</span>
       </div>
-      <div className="min-w-0 flex-1 text-sm">
+      {/* Mínimo de 12rem: no cartão estreito é o botão que desce, não o texto que espreme. */}
+      <div className="min-w-0 flex-[1_1_12rem] text-sm">
         <div className="font-medium capitalize">{dataDoEvento(evento.inicio)}</div>
         {evento.local && (
           <div className="flex items-center gap-1 text-xs text-muted-foreground">
