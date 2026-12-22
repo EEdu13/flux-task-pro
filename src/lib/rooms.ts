@@ -27,12 +27,23 @@ export interface DepartmentRoom {
  * 21/12/2026: a sala CONTÁBIL/FISCAL (`contabilfiscal`) saiu e deu lugar à
  * Qualidade; a Frotas entrou logo depois. O que ficou gravado com o nome
  * antigo (atas, reuniões) guarda o próprio título e não depende desta lista.
+ *
+ * 22/12/2026: a Qualidade virou Qualidade Florestal — é o setor de quem usa a
+ * sala. Só o `label` e o `sector` mudaram; o `name` continua `qualidade`,
+ * porque `qualidade-florestal` tem hífen (regra 2) e trocar o identificador
+ * mudaria o endereço e a sala no LiveKit à toa. `name` e `sector` não precisam
+ * ser iguais: o Ctrl+K casa pelo `sector`.
  */
 export const DEPARTMENT_ROOMS: DepartmentRoom[] = [
   { name: "diretoria", label: "Diretoria", desc: "Sala da diretoria", sector: "diretoria" },
   { name: "financeiro", label: "Financeiro", desc: "Sala do time financeiro", sector: "financeiro" },
   { name: "controladoria", label: "Controladoria", desc: "Sala da controladoria", sector: "controladoria" },
-  { name: "qualidade", label: "Qualidade", desc: "Sala do time de qualidade", sector: "qualidade" },
+  {
+    name: "qualidade",
+    label: "Qualidade Florestal",
+    desc: "Sala do time de qualidade florestal",
+    sector: "qualidade-florestal",
+  },
   { name: "frotas", label: "Frotas", desc: "Sala do time de frotas", sector: "frotas" },
   { name: "ti", label: "TI", desc: "Sala de Tecnologia da Informação", sector: "ti" },
   { name: "rh", label: "RH", desc: "Sala de Recursos Humanos", sector: "rh" },
