@@ -301,6 +301,8 @@ interface DraftRow {
   frequency: Frequency;
   recurringWeekdays: number[];
   recurringMonthDay: number | null;
+  /** Mostrar, nas próximas, o que ficou nas anteriores. Ver `Task.keepHistory`. */
+  keepHistory: boolean;
   /** "Escolher dias": uma tarefa para cada dia marcado no calendário. */
   modoDatas: boolean;
   /** Os dias marcados ("yyyy-MM-dd"), quando `modoDatas`. */
@@ -338,6 +340,7 @@ function makeDraft(defaults: Partial<DraftRow>): DraftRow {
     frequency: "diaria",
     recurringWeekdays: [],
     recurringMonthDay: null,
+    keepHistory: false,
     modoDatas: false,
     datas: [],
     checklist: [],
@@ -556,6 +559,7 @@ export function InlineTaskCreator({
         repete && (row.frequency === "mensal" || row.frequency === "anual")
           ? row.recurringMonthDay
           : null,
+      keepHistory: repete && row.keepHistory,
       priority: row.priority,
       tags: row.tags.split(",").map((t) => t.trim()).filter(Boolean),
       checklist: row.checklist.length ? row.checklist : undefined,
@@ -1460,6 +1464,26 @@ export function InlineTaskCreator({
                   {(isoParaData(row.dueDate) ?? new Date()).toLocaleDateString("pt-BR")}
                 </strong>
               </p>
+            )}
+            {/* Nos dias escolhidos no calendário são tarefas soltas, sem "próxima". */}
+            {!row.modoDatas && (
+              <label
+                className="flex cursor-pointer items-start gap-2 text-xs"
+                title="Anexos, comentários e a Timeline das vezes anteriores continuam visíveis na próxima, para quem puder ver a tarefa."
+              >
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={row.keepHistory}
+                  onChange={(e) => update(row.id, { keepHistory: e.target.checked })}
+                />
+                <span>
+                  Manter o histórico nas próximas
+                  <span className="block text-[10px] text-foreground/60">
+                    Anexos, comentários e Timeline das vezes anteriores.
+                  </span>
+                </span>
+              </label>
             )}
           </div>
         )}

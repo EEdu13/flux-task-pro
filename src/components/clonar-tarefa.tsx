@@ -93,6 +93,7 @@ function recorrenciaDaOriginal(t: Task): { valor: ValorDeRecorrencia; ateVencido
       recurringWeekdays: t.recurringWeekdays ?? [],
       recurringMonthDay: t.recurringMonthDay ?? null,
       recurringUntil: ate && !ateVencido ? dataParaIso(ate) : "",
+      keepHistory: !!t.keepHistory,
     },
   };
 }
@@ -214,6 +215,8 @@ function ClonarTarefaDialog({ tarefa, aoFechar }: { tarefa: Task; aoFechar: () =
           repete && (rec.frequency === "mensal" || rec.frequency === "anual")
             ? rec.recurringMonthDay
             : null,
+        // A escolha vai; o histórico da original, não: o clone começa série própria.
+        keepHistory: repete && rec.keepHistory,
         priority: tarefa.priority,
         tags: [...etiquetas],
         requireProof: tarefa.requireProof,

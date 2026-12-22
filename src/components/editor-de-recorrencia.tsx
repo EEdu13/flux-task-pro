@@ -19,6 +19,8 @@ export type ValorDeRecorrencia = {
   recurringMonthDay: number | null;
   /** "yyyy-MM-dd", ou vazio para "sem limite". */
   recurringUntil: string;
+  /** Mostrar, nas próximas, o que ficou nas anteriores. Ver `Task.keepHistory`. */
+  keepHistory: boolean;
 };
 
 /**
@@ -41,6 +43,7 @@ export function EditorDeRecorrencia({
   aoMudarPrazo,
   aoLigar,
   comFrequencia = false,
+  podeMudarHistorico = true,
 }: {
   valor: ValorDeRecorrencia;
   /** O prazo da tarefa ("yyyy-MM-dd"): a série conta a partir dele. */
@@ -56,8 +59,17 @@ export function EditorDeRecorrencia({
    * controle visto de outro lugar.
    */
   comFrequencia?: boolean;
+  /** Quem só foi mencionado vê a escolha, mas o servidor não a aceita dele. */
+  podeMudarHistorico?: boolean;
 }) {
-  const { recurring, frequency, recurringWeekdays, recurringMonthDay, recurringUntil } = valor;
+  const {
+    recurring,
+    frequency,
+    recurringWeekdays,
+    recurringMonthDay,
+    recurringUntil,
+    keepHistory,
+  } = valor;
 
   const ligar = (patch: Partial<ValorDeRecorrencia> = {}) => {
     aoMudar({ ...patch, recurring: true });
@@ -306,6 +318,29 @@ export function EditorDeRecorrencia({
             })}
           </span>
         </div>
+      )}
+
+      {recurring && (
+        <label
+          className={`mt-3 flex items-start gap-2 border-t border-border/60 pt-2.5 text-sm ${
+            podeMudarHistorico ? "cursor-pointer" : "opacity-60"
+          }`}
+        >
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={keepHistory}
+            disabled={!podeMudarHistorico}
+            onChange={(e) => aoMudar({ keepHistory: e.target.checked })}
+          />
+          <span>
+            Manter o histórico nas próximas
+            <span className="mt-0.5 block text-[11px] text-muted-foreground">
+              Anexos, comentários e a Timeline das vezes anteriores continuam visíveis na próxima,
+              para quem puder ver a tarefa.
+            </span>
+          </span>
+        </label>
       )}
     </div>
   );

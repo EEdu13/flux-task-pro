@@ -40,6 +40,8 @@ export type TarefaDoBanco = {
   recurring: boolean;
   recurringUntil?: string | null;
   recurringMonthDay?: number | null;
+  /** Recorrente: mostra o que ficou nas ocorrências anteriores. Ver `Task.keepHistory`. */
+  keepHistory: boolean;
   /** 0 = domingo … 6 = sábado. Ver `dias` em `COLUNAS_TAREFA`. */
   recurringWeekdays: number[];
   /** Nomes das etiquetas, em ordem alfabética. Ver `etiquetas` em `COLUNAS_TAREFA`. */
@@ -190,6 +192,7 @@ export const COLUNAS_TAREFA = `id, titulo, descricao, setor, criado_por, respons
                                frequencia, situacao, prioridade, pontos, prazo, inicio, recorrente,
                                recorre_ate, dia_do_mes, minutos_estimados, exige_comprovante,
                                no_pack, ordem, criada_em, concluida_em, data_real_de_conclusao,
+                               manter_historico, serie_id,
                                CONVERT(CHAR(5), horario, 108) AS horario,
                                (SELECT STRING_AGG(CAST(d.dia_da_semana AS VARCHAR(1)), ',')
                                   FROM gestor.dias_de_recorrencia d
@@ -243,6 +246,9 @@ export type LinhaTarefa = {
   concluida_em: Date | null;
   /** DATE: o driver entrega meia-noite UTC do dia (useUTC, o padrão do mssql). */
   data_real_de_conclusao: Date | null;
+  manter_historico: boolean;
+  /** O que liga as ocorrências de uma série. Não vai para a tela. */
+  serie_id: string | null;
   /** "HH:mm" — ver `COLUNAS_TAREFA`. */
   horario: string | null;
   /** "1,2,3,4,5" — ver `COLUNAS_TAREFA`. */
@@ -282,6 +288,7 @@ export function paraApp(t: LinhaTarefa): TarefaDoBanco {
     recurring: !!t.recorrente,
     recurringUntil: t.recorre_ate ? t.recorre_ate.toISOString() : null,
     recurringMonthDay: t.dia_do_mes,
+    keepHistory: !!t.manter_historico,
     recurringWeekdays: (t.dias ?? "")
       .split(",")
       .filter(Boolean)
@@ -331,6 +338,9 @@ export type EntradaTarefa = {
   recorrente: boolean;
   recorreAte: Date | null;
   diaDoMes: number | null;
+  /** Manter o histórico entre as ocorrências (22/12/2026). Ausente = não mexe, como o início:
+   *  a aba com a versão de antes não pode desligar a opção de quem a marcou. */
+  manterHistorico?: boolean;
   minutosEstimados: number | null;
   exigeComprovante: boolean;
   noPack: boolean;
@@ -405,6 +415,8 @@ export const salvarTarefa = createServerFn({ method: "POST" })
         recurring?: boolean;
         recurringUntil?: string | null;
         recurringMonthDay?: number | null;
+        /** Ausente = não mexe. */
+        keepHistory?: boolean;
         estimatedMinutes?: number;
         requireProof?: boolean;
         inPack?: boolean;
@@ -490,6 +502,7 @@ export const salvarTarefa = createServerFn({ method: "POST" })
               ? new Date(e.recurringUntil)
               : null,
           diaDoMes,
+          manterHistorico: typeof e?.keepHistory === "boolean" ? e.keepHistory : undefined,
           minutosEstimados: numero(e?.estimatedMinutes, 24 * 60),
           exigeComprovante: e?.requireProof === true,
           noPack: e?.inPack === true,
@@ -581,6 +594,8 @@ export const salvarTarefa = createServerFn({ method: "POST" })
          minutos depois, e o aviso "o de hoje já está na sua lista" mentia
          nesse intervalo. */
       let proxima: TarefaDoBanco | null = null;
+      // Antes da próxima: marcar e concluir no mesmo Salvar já nasce com a série ligada.
+      if (r.historicoMudou) await acertarHistoricoDaSerie(eu, r.id);
       if (r.concluiu) {
         const criada = await criarProximaOcorrencia(eu, r.id);
         if (criada?.id && criada.aparece.getTime() <= Date.now()) {
@@ -616,6 +631,59 @@ export async function criarTarefaPeloServidor(
   );
   if (!r) throw new Error("A tarefa não foi gravada.");
   return r.id;
+}
+
+/**
+ * "Manter o histórico" acabou de ser ligado ou desligado numa tarefa que já existia (22/12/2026).
+ *
+ * Ligado, junta as ocorrências de antes de `serie_id` existir, reconhecidas como no resto do
+ * sistema: mesmo título e responsável. Só as que quem marcou já ENXERGA — quem vê a tarefa atual
+ * passa a ver o histórico dela, e sem este filtro bastaria criar uma tarefa com o nome da de outra
+ * pessoa para ler os anexos dela.
+ *
+ * Nos dois casos, a próxima que ainda não nasceu acompanha a escolha: ninguém a vê para marcar lá.
+ *
+ * Complemento, como o histórico: a tarefa já foi salva, e uma falha aqui fica no log.
+ */
+async function acertarHistoricoDaSerie(eu: number, id: string): Promise<void> {
+  try {
+    const { SQL_QUEM_SOU, SQL_PREPARA_SUBORDINADOS, SQL_VE_A_TAREFA } =
+      await import("@/lib/permissoes.server");
+    const { getPool, sql } = await import("@/integrations/db.server");
+    const pool = await getPool();
+    await pool
+      .request()
+      .input("eu", sql.Int, eu)
+      .input("id", sql.UniqueIdentifier, id)
+      .query(
+        `${SQL_QUEM_SOU}
+       ${SQL_PREPARA_SUBORDINADOS}
+       DECLARE @serie UNIQUEIDENTIFIER, @titulo NVARCHAR(200), @responsavel INT, @manter BIT;
+       SELECT @serie = COALESCE(serie_id, id), @titulo = titulo,
+              @responsavel = responsavel_id, @manter = manter_historico
+         FROM gestor.tarefas WHERE id = @id;
+
+       IF @manter = 1
+       BEGIN
+         UPDATE gestor.tarefas SET serie_id = @serie WHERE id = @id AND serie_id IS NULL;
+         UPDATE t SET serie_id = @serie
+           FROM gestor.tarefas t
+          WHERE t.recorrente = 1 AND t.titulo = @titulo AND t.responsavel_id = @responsavel
+            AND t.id <> @id AND t.serie_id IS NULL AND t.arquivada_em IS NULL
+            AND ${SQL_VE_A_TAREFA};
+       END
+
+       UPDATE gestor.tarefas SET manter_historico = @manter
+        WHERE serie_id = @serie AND id <> @id AND manter_historico <> @manter
+          AND arquivada_em IS NULL AND criada_em > SYSDATETIMEOFFSET();`,
+      );
+  } catch (e) {
+    console.error("[tarefas] histórico da série não foi acertado:", {
+      tarefa: id,
+      por: eu,
+      erro: (e as Error)?.message,
+    });
+  }
 }
 
 /**
@@ -697,6 +765,19 @@ async function criarProximaOcorrencia(
           ),
         );
 
+    /* A série ganha um id comum (22/12/2026), com "manter o histórico" marcado ou não: quem marcar
+       depois encontra as anteriores mesmo que o título mude no caminho. */
+    const serie = linha.serie_id ?? linha.id;
+    if (!linha.serie_id) {
+      await pool
+        .request()
+        .input("id", sql.UniqueIdentifier, id)
+        .query(`UPDATE gestor.tarefas SET serie_id = id WHERE id = @id AND serie_id IS NULL`)
+        .catch((e: unknown) =>
+          console.warn("[tarefas] série não foi marcada:", (e as Error)?.message),
+        );
+    }
+
     const gravada = await gravarNoBanco(
       eu,
       {
@@ -715,6 +796,7 @@ async function criarProximaOcorrencia(
         recorrente: true,
         recorreAte: linha.recorre_ate,
         diaDoMes: linha.dia_do_mes,
+        manterHistorico: !!linha.manter_historico,
         minutosEstimados: linha.minutos_estimados,
         exigeComprovante: !!linha.exige_comprovante,
         noPack: !!linha.no_pack,
@@ -726,6 +808,7 @@ async function criarProximaOcorrencia(
       },
       true,
       linha.no_pack ? undefined : linha.criado_por,
+      serie,
     );
     return { prazo: proxima, aparece: nasceEm, id: gravada?.id ?? null };
   } catch (e) {
@@ -919,13 +1002,17 @@ export const manterPrazoSemExpediente = createServerFn({ method: "POST" })
  *                      não é quem grava. Só o servidor passa (a próxima
  *                      ocorrência herda o criador da série); nunca vem da tela.
  *                      O histórico e os avisos continuam no nome de quem gravou.
+ * @param serieId       Só na próxima ocorrência: a série dela. Também só do
+ *                      servidor: um id vindo da tela abriria, pelo histórico,
+ *                      os anexos e comentários de uma tarefa alheia.
  */
 async function gravarNoBanco(
   eu: number,
   d: EntradaTarefa,
   podeConteudo: boolean,
   criador?: number,
-): Promise<{ id: string; nova: boolean; concluiu: boolean } | null> {
+  serieId?: string,
+): Promise<{ id: string; nova: boolean; concluiu: boolean; historicoMudou: boolean } | null> {
   const { getPool, sql } = await import("@/integrations/db.server");
   const pool = await getPool();
 
@@ -950,6 +1037,9 @@ async function gravarNoBanco(
     .input("recorrente", sql.Bit, d.recorrente)
     .input("recorre_ate", sql.DateTimeOffset, d.recorreAte)
     .input("dia_do_mes", sql.SmallInt, d.diaDoMes)
+    .input("manter_historico", sql.Bit, d.manterHistorico === true)
+    .input("mexe_historico", sql.Bit, d.manterHistorico !== undefined)
+    .input("serie", sql.UniqueIdentifier, serieId ?? null)
     .input("minutos", sql.Int, d.minutosEstimados)
     .input("comprovante", sql.Bit, d.exigeComprovante)
     .input("no_pack", sql.Bit, d.noPack)
@@ -1055,7 +1145,9 @@ async function gravarNoBanco(
            recorrente         BIT,
            no_pack_antes      BIT,
            inicio_antes       DATETIMEOFFSET(3),
-           inicio             DATETIMEOFFSET(3)
+           inicio             DATETIMEOFFSET(3),
+           historico_antes    BIT,
+           historico_depois   BIT
          );
 
          IF @id IS NOT NULL AND EXISTS (SELECT 1 FROM gestor.tarefas WHERE id=@id)
@@ -1074,6 +1166,11 @@ async function gravarNoBanco(
                   /* Só quem manda o início mexe nele (ver EntradaTarefa.inicio). */
                   inicio = CASE WHEN @mexe_inicio = 1 THEN @inicio ELSE inicio END,
                   recorre_ate=@recorre_ate, dia_do_mes=@dia_do_mes,
+                  /* Quem mexe no conteúdo, ou o responsável: abre o histórico
+                     da série a quem vê a tarefa. */
+                  manter_historico = CASE
+                    WHEN @mexe_historico = 1 AND (@pode_conteudo = 1 OR responsavel_id = @por)
+                      THEN @manter_historico ELSE manter_historico END,
                   minutos_estimados=@minutos,
                   exige_comprovante = CASE WHEN @pode_conteudo = 1 THEN @comprovante
                                            ELSE exige_comprovante END,
@@ -1094,7 +1191,8 @@ async function gravarNoBanco(
                   deleted.data_real_de_conclusao, inserted.data_real_de_conclusao,
                   deleted.titulo, deleted.prioridade,
                   deleted.recorrente, inserted.recorrente, deleted.no_pack,
-                  deleted.inicio, inserted.inicio
+                  deleted.inicio, inserted.inicio,
+                  deleted.manter_historico, inserted.manter_historico
              INTO @efeito (tarefa, criador, nova,
                            responsavel_antes, responsavel_depois,
                            situacao_antes, situacao_depois,
@@ -1105,7 +1203,8 @@ async function gravarNoBanco(
                            dia_real_antes, dia_real_depois,
                            titulo_antes, prioridade_antes,
                            recorrente_antes, recorrente, no_pack_antes,
-                           inicio_antes, inicio)
+                           inicio_antes, inicio,
+                           historico_antes, historico_depois)
             WHERE id=@id;
          END
          ELSE
@@ -1126,7 +1225,8 @@ async function gravarNoBanco(
              (id, titulo, descricao, setor, criado_por, responsavel_id, projeto_id,
               frequencia, situacao, prioridade, pontos, prazo, horario, inicio, recorrente,
               recorre_ate, dia_do_mes, minutos_estimados, exige_comprovante,
-              no_pack, ordem, concluida_em, data_real_de_conclusao, criada_em)
+              no_pack, ordem, concluida_em, data_real_de_conclusao, criada_em,
+              manter_historico, serie_id)
            OUTPUT inserted.id, inserted.criado_por, CAST(1 AS BIT),
                   CAST(NULL AS INT), inserted.responsavel_id,
                   CAST(NULL AS NVARCHAR(12)), inserted.situacao,
@@ -1149,7 +1249,8 @@ async function gravarNoBanco(
                   @no_pack, @ordem,
                   CASE WHEN @situacao = 'concluida' THEN SYSDATETIMEOFFSET() ELSE NULL END,
                   @dia_real,
-                  COALESCE(@nasce_em, SYSDATETIMEOFFSET())
+                  COALESCE(@nasce_em, SYSDATETIMEOFFSET()),
+                  @manter_historico, @serie
             WHERE NOT EXISTS (
                     SELECT 1 FROM gestor.tarefas x WITH (UPDLOCK, HOLDLOCK)
                      WHERE @nasce_em IS NOT NULL
@@ -1401,6 +1502,12 @@ async function gravarNoBanco(
                WHERE e.nova = 0
                  AND ((i.antes IS NULL AND i.depois IS NOT NULL)
                       OR (i.antes IS NOT NULL AND i.depois IS NULL))
+              UNION ALL
+              SELECT 11, N'editada',
+                     CASE WHEN e.historico_depois = 1
+                          THEN N'passou a manter o histórico das vezes anteriores'
+                          ELSE N'deixou de manter o histórico das vezes anteriores' END
+               WHERE e.nova = 0 AND e.historico_antes <> e.historico_depois
             ) h;
          END TRY
          BEGIN CATCH
@@ -1550,7 +1657,9 @@ async function gravarNoBanco(
             criar a próxima ocorrência, ver criarProximaOcorrencia. */
          SELECT tarefa AS id, nova,
                 CAST(CASE WHEN concluida_depois IS NOT NULL AND concluida_antes IS NULL
-                          THEN 1 ELSE 0 END AS BIT) AS concluiu
+                          THEN 1 ELSE 0 END AS BIT) AS concluiu,
+                CAST(CASE WHEN historico_antes <> historico_depois
+                          THEN 1 ELSE 0 END AS BIT) AS historico_mudou
            FROM @efeito;`,
   );
   /* No log do servidor, com a tarefa e quem gravava. O motivo também chega
@@ -1564,9 +1673,15 @@ async function gravarNoBanco(
     throw e;
   });
 
-  const linha = r.recordset[0] as { id: string; nova: boolean; concluiu: boolean } | undefined;
+  const linha = r.recordset[0] as
+    { id: string; nova: boolean; concluiu: boolean; historico_mudou: boolean } | undefined;
   if (!linha) return null;
-  return { id: linha.id, nova: !!linha.nova, concluiu: !!linha.concluiu };
+  return {
+    id: linha.id,
+    nova: !!linha.nova,
+    concluiu: !!linha.concluiu,
+    historicoMudou: !!linha.historico_mudou,
+  };
 }
 
 /**

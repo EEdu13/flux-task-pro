@@ -47,9 +47,15 @@ async function exigirAcesso(eu: number, tarefaId: string): Promise<void> {
 const SQL_DO_HISTORICO = `SELECT id, autor_id, tipo, texto, em FROM gestor.historico_da_tarefa
                            WHERE tarefa_id=@t ORDER BY em, id`;
 
-type LinhaDoHistorico = { id: string; autor_id: number; tipo: string; texto: string; em: Date };
+export type LinhaDoHistorico = {
+  id: string;
+  autor_id: number;
+  tipo: string;
+  texto: string;
+  em: Date;
+};
 
-const paraAtividade = (linhas: LinhaDoHistorico[]): SatelitesDaTarefa["activity"] =>
+export const paraAtividade = (linhas: LinhaDoHistorico[]): SatelitesDaTarefa["activity"] =>
   linhas.map((a) => ({
     id: a.id,
     userId: String(a.autor_id),

@@ -27,6 +27,7 @@ import { ReacoesDaTarefa } from "@/components/reacoes-da-tarefa";
 import { abrirAgradecer } from "@/components/mural/agradecer";
 import { dataParaIso, isoParaData } from "@/lib/data-iso";
 import { EditorDeRecorrencia } from "@/components/editor-de-recorrencia";
+import { DasVezesAnteriores, useHistoricoDaSerie } from "@/components/historico-da-serie";
 import {
   AvisoDePrazoSemExpediente,
   registrarPrazoMantido,
@@ -98,6 +99,9 @@ export function TaskDialog() {
   const [recurringUntil, setRecurringUntil] = useState<string>("");
   const [recurringWeekdays, setRecurringWeekdays] = useState<number[]>([]);
   const [recurringMonthDay, setRecurringMonthDay] = useState<number | null>(null);
+  const [keepHistory, setKeepHistory] = useState(false);
+  // Pelo que está SALVO, não pela caixa: marcar só vale depois do Salvar.
+  const historicoDaSerie = useHistoricoDaSerie(open && editing?.keepHistory ? editing.id : null);
   /* A gravação que espera a resposta do "Fim da série": concluir e tirar a
      repetição de uma vez (ver `handleSubmit`). */
   const [fimDaSerie, setFimDaSerie] = useState<Partial<Task> | null>(null);
@@ -154,6 +158,7 @@ export function TaskDialog() {
     recurringUntil: string;
     recurringWeekdays: number[];
     recurringMonthDay: number | null;
+    keepHistory: boolean;
     requireProof: boolean;
     estimateHM: string;
     dataReal: string;
@@ -176,6 +181,7 @@ export function TaskDialog() {
       v.recurringUntil,
       v.recurringWeekdays,
       v.recurringMonthDay,
+      v.keepHistory,
       v.requireProof,
       v.estimateHM,
       v.dataReal,
@@ -242,6 +248,7 @@ export function TaskDialog() {
             : "",
           recurringWeekdays: editing.recurringWeekdays ?? [],
           recurringMonthDay: editing.recurringMonthDay ?? null,
+          keepHistory: !!editing.keepHistory,
           requireProof: !!editing.requireProof,
           estimateHM: editing.estimatedMinutes
             ? `${Math.floor(editing.estimatedMinutes / 60)}:${String(editing.estimatedMinutes % 60).padStart(2, "0")}`
@@ -266,6 +273,7 @@ export function TaskDialog() {
           recurringUntil: "",
           recurringWeekdays: [] as number[],
           recurringMonthDay: null,
+          keepHistory: false,
           requireProof: false,
           estimateHM: "",
           dataReal: "",
@@ -288,6 +296,7 @@ export function TaskDialog() {
     setRecurringUntil(v.recurringUntil);
     setRecurringWeekdays(v.recurringWeekdays);
     setRecurringMonthDay(v.recurringMonthDay);
+    setKeepHistory(v.keepHistory);
     setRequireProof(v.requireProof);
     setEstimateHM(v.estimateHM);
     setDataReal(v.dataReal);
@@ -405,6 +414,7 @@ export function TaskDialog() {
           recurringUntil,
           recurringWeekdays,
           recurringMonthDay,
+          keepHistory,
           requireProof,
           estimateHM,
           dataReal,
@@ -890,6 +900,9 @@ export function TaskDialog() {
       recurringWeekdays: repete && frequency === "semanal" ? recurringWeekdays : null,
       recurringMonthDay:
         repete && (frequency === "mensal" || frequency === "anual") ? recurringMonthDay : null,
+      /* Na que já existe vai como está, mesmo deixando de repetir: a última da
+         série continua mostrando as anteriores. */
+      keepHistory: editing ? keepHistory : repete && keepHistory,
       priority,
       tags: tags.split(",").map((t) => t.trim()).filter(Boolean),
       requireProof: canEditContent ? requireProof : !!editing?.requireProof,
@@ -1337,7 +1350,15 @@ export function TaskDialog() {
             {/* O bloco de recorrência mora em `EditorDeRecorrencia` desde 25/11/2026,
                 compartilhado com o "Clonar tarefa". O estado continua aqui. */}
             <EditorDeRecorrencia
-              valor={{ recurring, frequency, recurringWeekdays, recurringMonthDay, recurringUntil }}
+              valor={{
+                recurring,
+                frequency,
+                recurringWeekdays,
+                recurringMonthDay,
+                recurringUntil,
+                keepHistory,
+              }}
+              podeMudarHistorico={canEditContent || editing?.assigneeId === currentUser.id}
               prazo={dueDate}
               aoMudar={(p) => {
                 if (p.recurring !== undefined) setRecurring(p.recurring);
@@ -1345,6 +1366,7 @@ export function TaskDialog() {
                 if (p.recurringWeekdays !== undefined) setRecurringWeekdays(p.recurringWeekdays);
                 if (p.recurringMonthDay !== undefined) setRecurringMonthDay(p.recurringMonthDay);
                 if (p.recurringUntil !== undefined) setRecurringUntil(p.recurringUntil);
+                if (p.keepHistory !== undefined) setKeepHistory(p.keepHistory);
               }}
               aoMudarPrazo={setDueDate}
               aoLigar={ligarRecorrencia}
@@ -1418,6 +1440,7 @@ export function TaskDialog() {
                     Nenhum anexo. Envie imagens, PDFs, documentos (até 3 MB cada).
                   </p>
                 )}
+                <DasVezesAnteriores historico={historicoDaSerie} parte="anexos" users={users} />
               </div>
             )}
           </section>
@@ -1624,6 +1647,7 @@ export function TaskDialog() {
                   );
                 })}
               </ul>
+              <DasVezesAnteriores historico={historicoDaSerie} parte="comentarios" users={users} />
             </section>
           )}
 
@@ -1813,6 +1837,7 @@ export function TaskDialog() {
                   </ol>
                 );
               })()}
+              <DasVezesAnteriores historico={historicoDaSerie} parte="timeline" users={users} />
             </section>
           )}
         </div>

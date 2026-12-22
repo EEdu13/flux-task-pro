@@ -115,6 +115,13 @@ export interface Task {
    * no dia 28/29, em vez de escorregar para março.
    */
   recurringMonthDay?: number | null;
+  /**
+   * Recorrente: mostrar, nesta e nas próximas ocorrências, os anexos, os comentários e a Timeline
+   * das anteriores (22/12/2026). O conteúdo é LIDO delas (`carregarHistoricoDaSerie`) e nunca
+   * entra em `attachments` nem em `comments`: ali contaria como comprovante desta.
+   * Ausente na gravação = o servidor não mexe.
+   */
+  keepHistory?: boolean;
   priority: Priority;
   tags: string[];
   createdAt: string;

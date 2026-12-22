@@ -710,6 +710,8 @@ CREATE TABLE gestor.tarefas (
   arquivada_em DATETIMEOFFSET(3) NULL,
   data_real_de_conclusao DATE NULL,
   horario TIME(0) NULL,
+  serie_id UNIQUEIDENTIFIER NULL,
+  manter_historico BIT NOT NULL CONSTRAINT DF_gestor_manter_historico DEFAULT ((0)),
   CONSTRAINT PK_gestor_tarefas PRIMARY KEY CLUSTERED (id),
   CONSTRAINT FK_gestor_projeto FOREIGN KEY (projeto_id) REFERENCES gestor.projetos(id) ON DELETE SET NULL,
   CONSTRAINT CK_gestor_frequencia CHECK ([frequencia]='anual' OR [frequencia]='mensal' OR [frequencia]='quinzenal' OR [frequencia]='semanal' OR [frequencia]='diaria' OR [frequencia]='alternado'),
@@ -722,6 +724,7 @@ CREATE NONCLUSTERED INDEX IX_gestor_responsavel_prazo ON gestor.tarefas (respons
 CREATE NONCLUSTERED INDEX IX_gestor_setor ON gestor.tarefas (setor, prazo);
 CREATE NONCLUSTERED INDEX IX_tarefas_ativas ON gestor.tarefas (responsavel_id, situacao, ordem) WHERE ([arquivada_em] IS NULL);
 CREATE NONCLUSTERED INDEX IX_tarefas_pack_prazo ON gestor.tarefas (prazo) INCLUDE (responsavel_id, situacao, concluida_em, data_real_de_conclusao, arquivada_em) WHERE ([no_pack]=(1));
+CREATE NONCLUSTERED INDEX IX_tarefas_serie ON gestor.tarefas (serie_id, criada_em) WHERE ([serie_id] IS NOT NULL);
 
 CREATE TABLE gestor.telegram_contas (
   pessoa_id INT NOT NULL,

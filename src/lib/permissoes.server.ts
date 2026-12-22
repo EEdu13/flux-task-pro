@@ -209,6 +209,19 @@ export async function permissaoNoAnexo(
       SELECT ${bit(condicao)} FROM gestor.tarefas t
        WHERE t.id = CASE WHEN a.dono_tipo = 'tarefa' THEN a.dono_id
                          ELSE (SELECT c.tarefa_id FROM gestor.comentarios c WHERE c.id = a.dono_id) END), 0)`;
+  /* Recorrente com "manter o histórico" (22/12/2026): quem vê uma ocorrência abre os arquivos das
+     anteriores da mesma série, mesmo sem ter visto aquelas (decisão do usuário). Só para VER, e só
+     o que a tela mostra: a de origem não arquivada, e uma POSTERIOR com a opção ligada. O índice
+     IX_tarefas_serie atende a busca. */
+  const pelaSerie = `ISNULL((
+      SELECT TOP 1 1 FROM gestor.tarefas o
+        JOIN gestor.tarefas t ON t.serie_id = o.serie_id AND t.criada_em > o.criada_em
+       WHERE o.id = CASE WHEN a.dono_tipo = 'tarefa' THEN a.dono_id
+                         ELSE (SELECT c.tarefa_id FROM gestor.comentarios c WHERE c.id = a.dono_id) END
+         AND o.serie_id IS NOT NULL AND o.arquivada_em IS NULL
+         AND t.manter_historico = 1 AND t.arquivada_em IS NULL
+         AND t.criada_em <= SYSDATETIMEOFFSET()
+         AND ${SQL_VE_A_TAREFA}), 0)`;
   const l = await consultar<{
     ver: number;
     remover: number;
@@ -221,7 +234,8 @@ export async function permissaoNoAnexo(
     `SELECT a.dono_tipo, a.dono_id,
        CASE WHEN a.enviado_por = @eu THEN 1 ELSE 0 END AS meu,
        CASE WHEN a.enviado_por = @eu THEN 1
-            WHEN a.dono_tipo IN ('tarefa', 'comentario') THEN ${tarefaDoAnexo(SQL_VE_A_TAREFA)}
+            WHEN a.dono_tipo IN ('tarefa', 'comentario') THEN
+              CASE WHEN ${tarefaDoAnexo(SQL_VE_A_TAREFA)} = 1 THEN 1 ELSE ${pelaSerie} END
             WHEN a.dono_tipo = 'mensagem' THEN ISNULL((
               SELECT ${bit("m.de_pessoa_id = @eu OR m.para_pessoa_id = @eu")}
                 FROM gestor.mensagens m WHERE m.id = a.dono_id), 0)

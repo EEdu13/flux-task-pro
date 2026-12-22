@@ -834,6 +834,7 @@ async function enviarTarefa(t: Task, origem?: string): Promise<void> {
         recurring: t.recurring,
         recurringUntil: t.recurringUntil,
         recurringMonthDay: t.recurringMonthDay,
+        keepHistory: t.keepHistory,
         estimatedMinutes: t.estimatedMinutes,
         requireProof: t.requireProof,
         inPack: t.inPack,
