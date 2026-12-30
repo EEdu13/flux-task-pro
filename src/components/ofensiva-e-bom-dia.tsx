@@ -19,16 +19,18 @@ export function OfensivaSemanal({
   faltamHoje: number;
 }) {
   const reduzir = !!useReducedMotion();
-  const { seguidos, recorde, estado, semana } = ofensiva;
+  const { seguidos, recorde, estado, semana, protegidoHoje } = ofensiva;
   const acesa = estado === "acesa";
   const frase =
-    estado === "acesa"
-      ? "Pack de hoje fechado — a chama está acesa!"
-      : estado === "em-risco"
-        ? `Feche o pack de hoje para manter a ofensiva${faltamHoje > 0 ? ` (faltam ${faltamHoje})` : ""}.`
-        : estado === "perdida"
-          ? "A ofensiva apagou 😢 Feche o pack hoje para recomeçar."
-          : "Marque a ★ nas tarefas do seu dia para começar uma ofensiva.";
+    protegidoHoje && estado !== "perdida"
+      ? "Hoje sua ofensiva está protegida: ela não apaga com o pack aberto."
+      : estado === "acesa"
+        ? "Pack de hoje fechado — a chama está acesa!"
+        : estado === "em-risco"
+          ? `Feche o pack de hoje para manter a ofensiva${faltamHoje > 0 ? ` (faltam ${faltamHoje})` : ""}.`
+          : estado === "perdida"
+            ? "A ofensiva apagou 😢 Feche o pack hoje para recomeçar."
+            : "Marque a ★ nas tarefas do seu dia para começar uma ofensiva.";
 
   return (
     <div className="rounded-xl px-1">
@@ -97,9 +99,11 @@ export function OfensivaSemanal({
                     ? "Pack não fechou"
                     : d.situacao === "hoje"
                       ? "Hoje — ainda dá tempo"
-                      : d.situacao === "sem-pack"
-                        ? "Sem pack neste dia"
-                        : ""
+                      : d.situacao === "protegido"
+                        ? "Dia protegido"
+                        : d.situacao === "sem-pack"
+                          ? "Sem pack neste dia"
+                          : ""
               }
             >
               {d.situacao === "fechado"
@@ -108,7 +112,9 @@ export function OfensivaSemanal({
                   ? "✕"
                   : d.situacao === "hoje"
                     ? "•"
-                    : ""}
+                    : d.situacao === "protegido"
+                      ? "🛡️"
+                      : ""}
             </span>
             <span className="text-[10px] font-medium text-muted-foreground">{d.rotulo}</span>
           </div>

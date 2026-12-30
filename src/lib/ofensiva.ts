@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ehFeriadoNacional } from "@/lib/dias-uteis";
+import { ehFeriadoNacional, ofensivaProtegida } from "@/lib/dias-uteis";
 
 /**
  * A ofensiva do pack (19/10/2026: "é a ideia que mais faz o pessoal
@@ -10,6 +10,8 @@ import { ehFeriadoNacional } from "@/lib/dias-uteis";
  *   - conta só dia útil (seg–sex, sem feriado nacional);
  *   - dia útil sem pack (férias, folga) não conta nem quebra;
  *   - dia com pack e alguma tarefa sem concluir até o dia do prazo QUEBRA;
+ *   - dia protegido (sem expediente, mas não feriado): fechado soma, aberto
+ *     não quebra;
  *   - hoje ainda está em jogo: fechado soma 1; aberto não quebra (ainda).
  *
  * O passado (até ontem) vem do servidor UMA vez por dia e fica guardado no
@@ -20,7 +22,7 @@ export type DiaDoPack = { dia: string; total: number; feitas: number };
 
 /** Como cada dia da semana atual aparece na tirinha da ofensiva. */
 export type SituacaoDoDia =
-  "fechado" | "quebrou" | "sem-pack" | "hoje" | "futuro" | "fim-de-semana";
+  "fechado" | "quebrou" | "protegido" | "sem-pack" | "hoje" | "futuro" | "fim-de-semana";
 
 export type Ofensiva = {
   /** Dias úteis seguidos com o pack fechado (hoje entra se já fechou). */
@@ -35,6 +37,8 @@ export type Ofensiva = {
   estado: "acesa" | "em-risco" | "perdida" | "sem-pack";
   /** Seg a sex da semana atual. */
   semana: { dia: string; rotulo: string; situacao: SituacaoDoDia }[];
+  /** Hoje é dia protegido e o pack ainda não fechou. */
+  protegidoHoje: boolean;
   carregado: boolean;
 };
 
@@ -106,6 +110,7 @@ export function calcularOfensiva(
     const p = porDia.get(iso(d));
     if (!p || p.total === 0) continue;
     if (p.feitas >= p.total) seguidos++;
+    else if (ofensivaProtegida(p.dia)) continue;
     else {
       if (primeiro) quebrouNoUltimo = true;
       break;
@@ -125,11 +130,13 @@ export function calcularOfensiva(
     if (!ehDiaUtil(r)) continue;
     const p = porDia.get(iso(r));
     if (!p || p.total === 0) continue;
+    if (p.feitas < p.total && ofensivaProtegida(p.dia)) continue;
     corrida = p.feitas >= p.total ? corrida + 1 : 0;
     recorde = Math.max(recorde, corrida);
   }
   recorde = Math.max(recorde, seguidos);
 
+  const protegidoHoje = !fechouHoje && ofensivaProtegida(hojeIso);
   const temPack = passado.length > 0 || hoje.total > 0;
   const estado: Ofensiva["estado"] = !temPack
     ? "sem-pack"
@@ -138,7 +145,7 @@ export function calcularOfensiva(
       : quebrouNoUltimo && seguidos === 0
         ? "perdida"
         : // Sem pack hoje (feriado, folga): nada em jogo — a chama segue acesa.
-          hoje.total === 0
+          hoje.total === 0 || protegidoHoje
           ? seguidos > 0
             ? "acesa"
             : "sem-pack"
@@ -159,12 +166,19 @@ export function calcularOfensiva(
     else if (!ehDiaUtil(dia)) situacao = "fim-de-semana";
     else {
       const p = porDia.get(diaIso);
-      situacao = !p || p.total === 0 ? "sem-pack" : p.feitas >= p.total ? "fechado" : "quebrou";
+      situacao =
+        p && p.total > 0 && p.feitas >= p.total
+          ? "fechado"
+          : ofensivaProtegida(diaIso)
+            ? "protegido"
+            : !p || p.total === 0
+              ? "sem-pack"
+              : "quebrou";
     }
     return { dia: diaIso, rotulo, situacao };
   });
 
-  return { seguidos, recorde, estado, semana };
+  return { seguidos, recorde, estado, semana, protegidoHoje };
 }
 
 /** A ofensiva de quem está olhando. `hoje` = o pack de hoje, da tela. */

@@ -57,6 +57,18 @@ export function ehFeriadoNacional(ano: number, mes: number, dia: number): boolea
   return sexta.getUTCMonth() === mes && sexta.getUTCDate() === dia;
 }
 
+/**
+ * Dias sem expediente que NÃO são feriado (30/12/2026): protegem só a ofensiva
+ * do pack. Quem não fechar não perde a sequência; quem fechar ganha o +1.
+ * Prazo, atraso e recorrência seguem como em qualquer dia útil.
+ */
+const DIAS_QUE_PROTEGEM_A_OFENSIVA = new Set(["2026-12-31"]);
+
+/** `dia` em "AAAA-MM-DD" (Brasília). */
+export function ofensivaProtegida(dia: string): boolean {
+  return DIAS_QUE_PROTEGEM_A_OFENSIVA.has(dia);
+}
+
 /** Feriado nacional, lendo os campos LOCAIS da data (o navegador está em Brasília). */
 export function feriadoNacional(d: Date): boolean {
   return ehFeriadoNacional(d.getFullYear(), d.getMonth(), d.getDate());

@@ -134,7 +134,7 @@ async function rodarLote(hoje: DiaBR): Promise<number> {
 
 async function calcularPublicacoes(hoje: DiaBR): Promise<Publicacao[]> {
   const { aniversariosProximos, pessoasDoMural } = await import("@/lib/mural.server");
-  const { ehFeriadoNacional } = await import("@/lib/dias-uteis");
+  const { ehFeriadoNacional, ofensivaProtegida } = await import("@/lib/dias-uteis");
   const { nomeCurto } = await import("@/lib/nome-curto");
   const { sectors } = await import("@/lib/fluxo-types");
 
@@ -244,7 +244,7 @@ async function calcularPublicacoes(hoje: DiaBR): Promise<Publicacao[]> {
       if (dia.total > 0 && dia.feitas >= dia.total) {
         seguidos += 1;
         inicio = d;
-      } else {
+      } else if (!ofensivaProtegida(isoDe(d))) {
         quebrou = true;
         break;
       }
